@@ -34,6 +34,12 @@ protocol PlaybackEngine: AnyObject {
     /// `nil` turns subtitles off.
     func selectSubtitle(_ track: MediaTrack?)
 
+    /// Whether the system can transcribe this file's sound into captions, in the language being played (macOS 27 and later).
+    /// They are never listed in `subtitleTracks`.
+    var generatedCaptionsAvailable: Bool { get }
+    /// Shows those captions when no subtitle track is selected. False must keep them off even if the system would pick them.
+    var showsGeneratedCaptions: Bool { get set }
+
     /// The cues of a text subtitle track the engine reads itself and the app draws over the video (MKV subtitles), found so far.
     /// Nil for a track the engine renders natively.
     func subtitleCues(for track: MediaTrack) -> SubtitleCueList?
@@ -84,6 +90,8 @@ protocol PlaybackEngine: AnyObject {
 
 extension PlaybackEngine {
     func subtitleCues(for track: MediaTrack) -> SubtitleCueList? { nil }
+    var generatedCaptionsAvailable: Bool { false }
+    var showsGeneratedCaptions: Bool { get { false } set {} }
     var drawsSubtitlesNatively: Bool { false }
     var isCompatibilityEngine: Bool { false }
     var supportsVideoAdjustments: Bool { false }

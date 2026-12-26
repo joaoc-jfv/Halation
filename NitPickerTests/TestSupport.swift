@@ -67,6 +67,8 @@ final class FakeEngine: PlaybackEngine {
     var selectedAudioTrack: MediaTrack?
     var selectedSubtitleTrack: MediaTrack?
     var drawsSubtitlesNatively = false
+    var generatedCaptionsAvailable = false
+    var showsGeneratedCaptions = false
     var isCompatibilityEngine = false
     var supportsVideoAdjustments = false
     var capturedFrame: CapturedFrame?

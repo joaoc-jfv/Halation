@@ -9,6 +9,18 @@ enum AVTrackMapping {
         }
     }
 
+    /// Marks the captions macOS 27 transcribes from the sound. The SDK has no public constant for it.
+    private static let machineGenerated = AVMediaCharacteristic(rawValue: "public.machine-generated")
+
+    static func isGenerated(_ option: AVMediaSelectionOption) -> Bool { option.hasMediaCharacteristic(machineGenerated) }
+
+    /// The position of the generated captions to offer: those in the language being spoken. The system doesn't know the language
+    /// of a remuxed file and transcribes it as if it were the Mac's own, so a mismatch gives gibberish. An unknown language takes the first.
+    static func generatedCaption(among languages: [String?], spokenLanguage: String?) -> Int? {
+        guard let spokenLanguage, spokenLanguage != "und" else { return languages.isEmpty ? nil : 0 }
+        return languages.firstIndex { LanguageMatching.matches($0, spokenLanguage) }
+    }
+
     /// Audio options, in option order, with codec, channel count and the spatial flag taken from
     /// the audio track behind each option. AVFoundation has no public option-to-track link, so
     /// the two are paired with `pair(options:tracks:)`.

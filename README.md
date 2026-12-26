@@ -18,7 +18,7 @@ Works on Apple silicon and Intel Macs running macOS 26 or later. Prefer to build
 
 - **Plays MP4, MOV and M4V** through AVFoundation, so HDR10, HLG and Dolby Vision reach the display as real EDR brightness, with no video composition or Core Image in the way.
 - **Spatial Audio**: object-based E-AC-3 tracks are detected and tagged, and the system spatializes multichannel and stereo audio too. A Stereo mode gives a plain downmix.
-- **Tracks and subtitles**: pick audio and embedded subtitle tracks, load `movie.srt` / `movie.en.vtt` files next to the video (or add one), and tune their size, background, position and delay.
+- **Tracks and subtitles**: pick audio and embedded subtitle tracks, load `movie.srt` / `movie.en.vtt` files next to the video (or add one), and tune their size, background, position and delay. On macOS 27, a switch turns on captions the system makes from the sound, for videos without subtitles.
 - **Picture controls**: crop presets that remove letterbox bars, aspect-ratio overrides, fit/fill zoom, and speed from 0.25× to 4×.
 - **Episodes**: Next / Previous Video in the folder (⌘] and ⌘[), and an "Up next" card in the last seconds of an episode (`S01E02`-style names) that starts the next one when this ends.
 - **Black bars**: Video ▸ Detect Black Bars (⇧C) crops baked-in letterbox or pillarbox bars, found from ten stills; it can run when a file opens (Settings ▸ Playback).

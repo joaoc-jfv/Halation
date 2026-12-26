@@ -16,6 +16,7 @@ final class AVFoundationEngine: PlaybackEngine {
     private var pip: PiPController?
     private var timeObserver: Any?
     private var endObserver: (any NSObjectProtocol)?
+    private var selectionObserver: (any NSObjectProtocol)?
     private var playerObservations: [NSKeyValueObservation] = []
     private var itemObservations: [NSKeyValueObservation] = []
 
@@ -27,6 +28,9 @@ final class AVFoundationEngine: PlaybackEngine {
 
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
+    /// The file's own subtitle options, in step with `subtitleTracks`, and the captions macOS makes from the sound.
+    private var subtitleOptions: [AVMediaSelectionOption] = []
+    private var generatedOptions: [AVMediaSelectionOption] = []
     private(set) var audioTracks: [MediaTrack] = []
     private(set) var subtitleTracks: [MediaTrack] = []
 
@@ -37,6 +41,15 @@ final class AVFoundationEngine: PlaybackEngine {
 
     /// Unused here: AVFoundation exposes every audio track and the model picks.
     var preferredAudioLanguage: String?
+
+    /// The language of the sound when the asset can't say (a remuxed file's HLS stream); nil uses the selected audio track's.
+    var spokenLanguage: String?
+
+    var showsGeneratedCaptions = false {
+        didSet { if showsGeneratedCaptions != oldValue { applyGeneratedCaptions() } }
+    }
+
+    var generatedCaptionsAvailable: Bool { generatedOption != nil }
 
     var audioOutputMode: AudioOutputMode = .spatial {
         didSet { applyAudioOutputMode() }
@@ -95,7 +108,13 @@ final class AVFoundationEngine: PlaybackEngine {
         audioGroup = audio
         subtitleGroup = subtitles
         self.audioTracks = audioTracks
-        subtitleTracks = AVTrackMapping.tracks(in: subtitles, kind: .subtitle)
+        let options = subtitles?.options ?? []
+        subtitleOptions = options.filter { !AVTrackMapping.isGenerated($0) }
+        generatedOptions = options.filter(AVTrackMapping.isGenerated)
+        subtitleTracks = zip(AVTrackMapping.tracks(in: subtitles, kind: .subtitle), options).filter { !AVTrackMapping.isGenerated($1) }.map(\.0)
+        // Said outright, or AVPlayer picks the generated captions by itself.
+        if let subtitles, subtitleOptions.isEmpty, !generatedOptions.isEmpty { item.select(nil, in: subtitles) }
+        applyGeneratedCaptions()
         applyAudioOutputMode()
         attach(item)
 
@@ -218,31 +237,55 @@ final class AVFoundationEngine: PlaybackEngine {
 
     // MARK: Tracks
 
-    var selectedAudioTrack: MediaTrack? { selectedTrack(in: audioGroup, from: audioTracks) }
-    var selectedSubtitleTrack: MediaTrack? { selectedTrack(in: subtitleGroup, from: subtitleTracks) }
+    var selectedAudioTrack: MediaTrack? { selectedTrack(in: audioGroup, options: audioGroup?.options ?? [], from: audioTracks) }
+    var selectedSubtitleTrack: MediaTrack? { selectedTrack(in: subtitleGroup, options: subtitleOptions, from: subtitleTracks) }
 
     func selectAudio(_ track: MediaTrack?) {
-        select(track, in: audioGroup, from: audioTracks)
+        select(track, in: audioGroup, options: audioGroup?.options ?? [], from: audioTracks)
+        applyGeneratedCaptions()
     }
 
     func selectSubtitle(_ track: MediaTrack?) {
-        select(track, in: subtitleGroup, from: subtitleTracks)
+        select(track, in: subtitleGroup, options: subtitleOptions, from: subtitleTracks)
+        applyGeneratedCaptions()
     }
 
-    private func selectedTrack(in group: AVMediaSelectionGroup?, from tracks: [MediaTrack]) -> MediaTrack? {
+    // MARK: Generated captions
+
+    private var generatedOption: AVMediaSelectionOption? {
+        AVTrackMapping.generatedCaption(
+            among: generatedOptions.map(\.extendedLanguageTag), spokenLanguage: spokenLanguage ?? selectedAudioTrack?.language
+        ).map { generatedOptions[$0] }
+    }
+
+    private var selectedGeneratedOption: AVMediaSelectionOption? {
+        guard let subtitleGroup, let option = item?.currentMediaSelection.selectedMediaOption(in: subtitleGroup) else { return nil }
+        return generatedOptions.contains(option) ? option : nil
+    }
+
+    var isShowingGeneratedCaptions: Bool { selectedGeneratedOption != nil }
+
+    /// Makes the selection agree with `showsGeneratedCaptions`. A subtitle track of the file's own always stays.
+    private func applyGeneratedCaptions() {
+        guard let subtitleGroup, let item, !generatedOptions.isEmpty, selectedSubtitleTrack == nil else { return }
+        let wanted = showsGeneratedCaptions ? generatedOption : nil
+        if wanted != selectedGeneratedOption { item.select(wanted, in: subtitleGroup) }
+    }
+
+    private func selectedTrack(in group: AVMediaSelectionGroup?, options: [AVMediaSelectionOption], from tracks: [MediaTrack]) -> MediaTrack? {
         guard let group, let item,
               let option = item.currentMediaSelection.selectedMediaOption(in: group),
-              let index = group.options.firstIndex(of: option),
+              let index = options.firstIndex(of: option),
               tracks.indices.contains(index)
         else { return nil }
         return tracks[index]
     }
 
-    private func select(_ track: MediaTrack?, in group: AVMediaSelectionGroup?, from tracks: [MediaTrack]) {
+    private func select(_ track: MediaTrack?, in group: AVMediaSelectionGroup?, options: [AVMediaSelectionOption], from tracks: [MediaTrack]) {
         guard let group, let item else { return }
         if let track {
-            guard let index = tracks.firstIndex(of: track), group.options.indices.contains(index) else { return }
-            item.select(group.options[index], in: group)
+            guard let index = tracks.firstIndex(of: track), options.indices.contains(index) else { return }
+            item.select(options[index], in: group)
         } else {
             item.select(nil, in: group)
         }
@@ -278,6 +321,12 @@ final class AVFoundationEngine: PlaybackEngine {
         itemObservations.append(item.observe(\.loadedTimeRanges) { [weak self] _, _ in
             Task { @MainActor in self?.refreshBuffered() }
         })
+        // The system applies its own preferences a moment after the item is attached, which can bring the captions back.
+        selectionObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyGeneratedCaptions() }
+        }
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
         ) { [weak self] _ in
@@ -292,12 +341,16 @@ final class AVFoundationEngine: PlaybackEngine {
         itemObservations.removeAll()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
+        if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
+        selectionObserver = nil
         item = nil
         asset = nil
         audioGroup = nil
         subtitleGroup = nil
         audioTracks = []
         subtitleTracks = []
+        subtitleOptions = []
+        generatedOptions = []
         player.replaceCurrentItem(with: nil)
     }
 

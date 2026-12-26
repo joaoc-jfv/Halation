@@ -7,6 +7,7 @@ final class Preferences {
         static let audioLanguage = "preferredAudioLanguage"
         static let subtitleChoice = "preferredSubtitleChoice"
         static let audioOutputMode = "audioOutputMode"
+        static let showsGeneratedCaptions = "showGeneratedCaptions"
         static let subtitleSize = "subtitleSize"
         static let subtitleBackground = "subtitleBackground"
         static let subtitleOffset = "subtitleOffset"
@@ -47,6 +48,12 @@ final class Preferences {
     var audioOutputMode: AudioOutputMode {
         get { defaults.string(forKey: Key.audioOutputMode) == "stereo" ? .stereo : .spatial }
         set { defaults.set(newValue == .stereo ? "stereo" : "spatial", forKey: Key.audioOutputMode) }
+    }
+
+    /// Whether macOS's own captions, transcribed from the sound, show while subtitles are off. Off unless the user turns it on.
+    var showsGeneratedCaptions: Bool {
+        get { defaults.bool(forKey: Key.showsGeneratedCaptions) }
+        set { defaults.set(newValue, forKey: Key.showsGeneratedCaptions) }
     }
 
     /// Whether the next episode starts by itself when one ends. On unless the user turns it off.

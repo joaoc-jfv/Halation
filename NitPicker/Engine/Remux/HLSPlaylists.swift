@@ -31,6 +31,7 @@ enum HLSPlaylists {
     static func master(_ variant: Variant, mediaPlaylist: String = "video.m3u8") -> String {
         var attributes = "BANDWIDTH=\(variant.bandwidth),AVERAGE-BANDWIDTH=\(variant.averageBandwidth),CODECS=\"\(variant.codecs)\""
         if let supplemental = variant.supplementalCodecs { attributes += ",SUPPLEMENTAL-CODECS=\"\(supplemental)\"" }
+        attributes += ",CLOSED-CAPTIONS=NONE"  // or AVFoundation makes up a "CC" option
         attributes += ",VIDEO-RANGE=\(variant.videoRange),RESOLUTION=\(variant.width)x\(variant.height)"
         if let rate = variant.frameRate { attributes += String(format: ",FRAME-RATE=%.3f", rate) }
         return "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:\(attributes)\n\(mediaPlaylist)\n"

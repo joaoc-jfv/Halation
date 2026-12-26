@@ -72,6 +72,8 @@ struct TrackPanel: View {
                 emptyNote("No subtitles found")
             }
             Divider().padding(.vertical, 6)
+            generatedCaptionsToggle
+            Divider().padding(.vertical, 6)
             panelButton("Add Subtitle File…", symbol: "plus") {
                 OpenPanel.chooseSubtitleFile { player.addSubtitleFile($0) }
             }
@@ -88,6 +90,24 @@ struct TrackPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var generatedCaptionsToggle: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(isOn: Binding(get: { player.showsGeneratedCaptions }, set: { player.setShowsGeneratedCaptions($0) })) {
+                Text("Auto-Generated Captions")
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            Text(player.generatedCaptionsAvailable
+                ? "Made by macOS from the sound. Shown when subtitles are off."
+                : "Not available for this video or its language.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 6)
     }
 
     private func panelButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {

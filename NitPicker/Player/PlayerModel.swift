@@ -25,6 +25,9 @@ final class PlayerModel {
     private(set) var volume: Float = 1
     private(set) var isMuted = false
     private(set) var audioOutputMode: AudioOutputMode
+    /// The user's switch for macOS's own captions, and whether it can make them for what is playing.
+    private(set) var showsGeneratedCaptions: Bool
+    private(set) var generatedCaptionsAvailable = false
 
     // UI-only state
     private(set) var activePanel: PlayerPanel?
@@ -140,6 +143,7 @@ final class PlayerModel {
         self.compatibilityFactory = compatibilityFactory
         subtitles = SubtitleTrackStore(preferences: services.preferences, folderAccess: services.folderAccess)
         audioOutputMode = services.preferences.audioOutputMode
+        showsGeneratedCaptions = services.preferences.showsGeneratedCaptions
         autoplaysNextEpisode = services.preferences.autoplaysNextEpisode
         cropsBlackBarsAutomatically = services.preferences.cropsBlackBarsAutomatically
         services.nowPlaying.handlers = NowPlayingHandlers(
@@ -355,6 +359,9 @@ final class PlayerModel {
         subtitleTracks = engine.subtitleTracks
         selectedAudio = engine.selectedAudioTrack
         selectedSubtitle = engine.selectedSubtitleTrack
+        generatedCaptionsAvailable = engine.generatedCaptionsAvailable
+        // Never on top of a subtitle.
+        engine.showsGeneratedCaptions = showsGeneratedCaptions && !hasVisibleSubtitle
     }
 
     /// Applies the remembered audio and subtitle languages to a freshly loaded file.
@@ -653,6 +660,13 @@ final class PlayerModel {
         audioOutputMode = mode
         preferences.audioOutputMode = mode
         engine?.audioOutputMode = mode
+    }
+
+    /// Turns macOS's own captions on or off. They show while subtitles are off; the choice is remembered.
+    func setShowsGeneratedCaptions(_ enabled: Bool) {
+        showsGeneratedCaptions = enabled
+        preferences.showsGeneratedCaptions = enabled
+        refreshTracks()
     }
 
     /// Subtitle tracks the user can pick. Forced-only tracks are chosen automatically, not listed.

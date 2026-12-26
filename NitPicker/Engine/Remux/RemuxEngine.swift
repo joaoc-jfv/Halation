@@ -83,6 +83,7 @@ final class RemuxEngine: PlaybackEngine {
         subtitleStreams = session.probe.subtitles.filter { MKVSubtitleReader.isTextCodec($0.codec) }
         continuation.yield(.mediaInfoChanged(session.mediaInfo))
         continuation.yield(.tracksChanged)
+        inner.spokenLanguage = Self.spokenLanguage(of: session)
         try await inner.load(session.playbackURL, startAt: startAt)
         startBackgroundWork(for: session, path: url.path)
     }
@@ -153,6 +154,14 @@ final class RemuxEngine: PlaybackEngine {
         continuation.yield(.tracksChanged)
     }
 
+    var generatedCaptionsAvailable: Bool { inner.generatedCaptionsAvailable }
+    var showsGeneratedCaptions: Bool { get { inner.showsGeneratedCaptions } set { inner.showsGeneratedCaptions = newValue } }
+    var isShowingGeneratedCaptions: Bool { inner.isShowingGeneratedCaptions }
+
+    private static func spokenLanguage(of session: RemuxSession) -> String? {
+        session.audio?.language.map(LanguageMatching.primaryLanguage)
+    }
+
     func subtitleCues(for track: MediaTrack) -> SubtitleCueList? {
         subtitleStreams.first { Self.mediaTrack(for: $0).id == track.id }.flatMap { cues.list(for: $0.id) } ?? SubtitleCueList([])
     }
@@ -197,6 +206,7 @@ final class RemuxEngine: PlaybackEngine {
         let old = session
         session = fresh
         continuation.yield(.mediaInfoChanged(fresh.mediaInfo))
+        inner.spokenLanguage = Self.spokenLanguage(of: fresh)
         do {
             try await inner.load(fresh.playbackURL, startAt: resume.time)
         } catch {

@@ -185,6 +185,11 @@ struct AppCommands: Commands {
             Group {
                 Button("Next Subtitle Track") { player.cycleSubtitlesByShortcut() }
                     .keyboardShortcut("s", modifiers: [])
+                Toggle("Auto-Generated Captions", isOn: Binding(
+                    get: { player.showsGeneratedCaptions },
+                    set: { player.setShowsGeneratedCaptions($0) }
+                ))
+                .disabled(!player.generatedCaptionsAvailable)
                 Button("Add Subtitle File…") {
                     OpenPanel.chooseSubtitleFile { player.addSubtitleFile($0) }
                 }
