@@ -58,6 +58,15 @@ import Testing
         #expect(MPVEngine.options(hdr: false, audioLanguage: "fr").contains { $0.0 == "alang" && $0.1 == "fr" })
     }
 
+    /// They run on LuaJIT, which gets a properly signed app killed.
+    @Test func runsNoneOfMPVsBuiltInScripts() {
+        let options = Dictionary(uniqueKeysWithValues: MPVEngine.options(hdr: true, audioLanguage: nil))
+        for name in ["osc", "ytdl", "load-scripts", "load-stats-overlay", "load-console", "load-auto-profiles", "load-select", "load-positioning",
+                     "load-commands", "load-context-menu"] {
+            #expect(options[name] == "no", "\(name)")
+        }
+    }
+
     @Test func mapsTheSubtitleStyleToMPVsProperties() {
         func properties(_ style: SubtitleStyle) -> [String: String] { Dictionary(uniqueKeysWithValues: MPVMapping.subtitleProperties(for: style)) }
         var style = SubtitleStyle()

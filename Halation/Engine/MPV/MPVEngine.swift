@@ -21,6 +21,8 @@ final class MPVEngine: PlaybackEngine {
     private var restartWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
     private var seekCount = 0
     private(set) var lastErrorLog: String?
+    /// mpv's messages can quote what it opens, and a stream's address can hold a key, so then they stay private in the system log.
+    private var isStream = false
     private static let log = Logger(subsystem: "com.joaocadide.halation", category: "mpv")
 
     private var state: PlaybackState = .idle
@@ -82,6 +84,7 @@ final class MPVEngine: PlaybackEngine {
             throw failure
         }
         mpv = handle
+        isStream = !url.isFileURL
         thumbnailer = url.isFileURL ? MPVThumbnailer(path: url.path) : nil
         for name in ["time-pos", "duration", "pause", "eof-reached", "paused-for-cache", "track-list", "video-params", "chapter-list", "demuxer-cache-time"] {
             handle.observe(name)
@@ -134,6 +137,9 @@ final class MPVEngine: PlaybackEngine {
             // A stream the user opened is fetched by mpv itself, outside this whitelist, and can't lead anywhere else either.
             ("access-references", "no"), ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", "protocol_whitelist=[file]"),
         ]
+        // `load-scripts` is only about the user's own scripts. mpv's built-in ones have an option each, aren't used here, and run on
+        // LuaJIT, whose generated code gets a properly signed app (Hardened Runtime) killed.
+        options += ["stats-overlay", "console", "auto-profiles", "select", "positioning", "commands", "context-menu"].map { ("load-" + $0, "no") }
         if let audioLanguage { options.append(("alang", audioLanguage)) }
         return options
     }
@@ -235,8 +241,12 @@ final class MPVEngine: PlaybackEngine {
             let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if level == "error" || level == "fatal" {
                 lastErrorLog = line
-                Self.log.error("\(prefix, privacy: .public): \(line, privacy: .public)")
-            } else {
+            }
+            switch (level == "error" || level == "fatal", isStream) {
+            case (true, true): Self.log.error("\(prefix, privacy: .public): \(line, privacy: .private)")
+            case (true, false): Self.log.error("\(prefix, privacy: .public): \(line, privacy: .public)")
+            case (false, true): Self.log.debug("\(prefix, privacy: .public): \(line, privacy: .private)")
+            case (false, false):
                 Self.log.debug("\(prefix, privacy: .public): \(line, privacy: .public)")
             }
         case .shutdown:

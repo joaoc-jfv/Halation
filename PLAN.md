@@ -29,7 +29,7 @@ This document is the full build plan. It is written so that an engineer (or anot
 | 4.6 streams: Stremio's M3U playlists, `halation://` links | **Done** (see the 4.6 notes). |
 | Security and bug review (October 2026) | **Done** (see the review notes after the 4.5 notes). |
 
-421 tests (`xcodebuild … test`); all pass except `anHDRFrameKeepsItsHDRColourInA10BitHEIC`, which fails on macOS 27 (the screenshot's colour space has no name there; not looked into yet). The Release app is 94 MB (universal binary; before libmpv it was 41 MB) and the disk image 43 MB. One commit per milestone; `git log` is the history.
+422 tests (`xcodebuild … test`); all pass except `anHDRFrameKeepsItsHDRColourInA10BitHEIC`, which fails on macOS 27 (the screenshot's colour space has no name there; not looked into yet). The Release app is 94 MB (universal binary; before libmpv it was 41 MB) and the disk image 43 MB. One commit per milestone; `git log` is the history.
 
 ### To start a session
 1. Read `CLAUDE.md`, this section, §7 Phase 2, and `Spikes/MKVRemux/README.md`.
@@ -78,6 +78,8 @@ This document is the full build plan. It is written so that an engineer (or anot
 - Swift Testing runs tests in parallel; tests that touch `UserDefaults` use throwaway suites (`TestPreferences`, `PlayerServices.testing`). `FakeEngine` (tests) scripts a `PlaybackEngine`.
 - **Checking the real app**: `open -a <app> <file>`, then System Events scripting (`osascript`) for keys, menus and window geometry, `screencapture -R x,y,w,h` of the window, and `CGEvent` for real clicks (a tiny Swift tool; `System Events` clicks don't register as double-clicks). It only works while the Mac is unlocked. A stale "Halation quit unexpectedly" dialog after a crashing test run is harmless; check `~/Library/Logs/DiagnosticReports/Halation*.ips` for real crashes.
 - **mpv measures its output size once** (when the video output starts) and only measures again when the output restarts (see 3.3 notes): a black window, or a picture in a corner, with playback running. It only showed in the real app: after any change near the mpv view or the window sizing, launch the app with `forceCompatibilityEngine`, open a large file (the window resizes) and then a second file.
+- **mpv starts its built-in Lua scripts whatever `load-scripts` says** (that one is only about the user's own), and LuaJIT's generated code gets a properly signed app killed under Hardened Runtime ("Invalid Page" in `load_builtin`). Each script has its own option, all off in `MPVEngine.options`; checked in a signed app with Hardened Runtime and no JIT entitlement. A newer mpv may add scripts: look for `@*.lua` in the library.
+- **mpv's messages can quote what it opens**, and a stream's address can hold a key: for a stream they are private in the system log.
 - Generated test media: `TestVideo.make` (AVAssetWriter) plus `MKVFixture` (FFmpeg remux into Matroska with chapters, subtitles, a Dolby Vision record) mean no media is committed.
 
 ---
