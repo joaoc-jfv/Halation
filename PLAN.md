@@ -492,7 +492,8 @@ Review notes (October 2026, a security and bug pass over the whole app; the find
 - **Privacy.** An address can hold an access token: streams aren't put in Open Recent, and resume positions keep only a digest of the address.
 - **Network.** 60 s without data ends a read. A dropped connection is retried, and a cut gives up after about 20 s (`Interrupt.watched`; the Matroska reader kept trying for three minutes before that). A segment cut short this way fails instead of being kept. HTTPS certificates are checked. `NSAllowsArbitraryLoadsForMedia` lets AVFoundation play plain http.
 - Checked in the real app (sandboxed Debug build): the 4K Dolby Vision file served by a local range server at an address without an extension, opened from a playlist in Stremio's format and from a `halation://` link. It plays as Dolby Vision 8.1 with Spatial Audio, reading about 200 MB in the first 9 s and then only what it needs.
-- **Not checked:** pressing play in Stremio itself, a torrent that is still finding peers, a slow or dropping internet connection during playback, and a video over https in the app (FFmpeg opening an https address and refusing bad certificates was checked on its own).
+- Checked in the installed Release app: a playlist Stremio itself had saved, pointing at a real 4K SDR MKV over https. It plays through the remuxer.
+- **Not checked:** the click in Stremio opening Halation by itself (it needs Halation as the default app for `.m3u`), a real HDR stream, a torrent that is still finding peers, and a slow or dropping connection during playback.
 - Not possible from here: Stremio isn't told where playback stopped, and subtitles from its add-ons aren't passed on.
 
 ---
