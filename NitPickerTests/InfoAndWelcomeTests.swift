@@ -18,8 +18,8 @@ private func info(
 @Suite struct FormatBadgeTests {
     @Test func namesResolutionsFromTheLongerSide() {
         let cases: [(CGFloat, CGFloat, String)] = [
-            (7680, 4320, "8K"), (3840, 2160, "4K"), (3840, 1600, "4K"), (2560, 1440, "1440p"),
-            (1920, 1080, "1080p"), (1920, 800, "1080p"), (1280, 720, "720p"), (720, 480, "480p"), (1080, 1920, "1080p"),
+            (7680, 4320, "8K"), (3840, 2160, "4K"), (3840, 1600, "4K"), (3836, 2072, "4K"), (3440, 1440, "1440p"), (2560, 1440, "1440p"),
+            (1920, 1080, "1080p"), (1920, 800, "1080p"), (1916, 1036, "1080p"), (1280, 720, "720p"), (720, 480, "480p"), (1080, 1920, "1080p"),
         ]
         for (width, height, expected) in cases {
             #expect(info(size: CGSize(width: width, height: height)).resolutionBadge == expected, "\(width)x\(height)")

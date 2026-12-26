@@ -26,10 +26,11 @@ extension HDRFormat {
 
 extension MediaInfo {
     /// `4K`, `1080p`, ... from the longer side, so cropped widescreen (3840×1600) still reads as 4K.
+    /// Each step starts 5% early, because films are often trimmed a little at the sides too (3836×2072).
     var resolutionBadge: String? {
         guard let size = resolution ?? displaySize, size.width > 0, size.height > 0 else { return nil }
         let long = max(size.width, size.height), short = min(size.width, size.height)
-        switch long {
+        switch long / 0.95 {
         case 7680...: return "8K"
         case 3840...: return "4K"
         case 2560...: return "1440p"
