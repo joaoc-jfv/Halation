@@ -1,14 +1,17 @@
 import AppKit
 import Observation
 
-typealias EngineFactory = @MainActor (URL) throws -> any PlaybackEngine
+typealias EngineFactory = @MainActor (URL) async throws -> any PlaybackEngine
 
 /// UI-facing playback state. The UI talks only to this type; engines stay behind it.
 @MainActor
 @Observable
 final class PlayerModel {
     private(set) var state: PlaybackState = .idle
+    /// The open file, or the address of the open stream.
     private(set) var currentURL: URL?
+    /// The stream being played, when it isn't a file.
+    private(set) var stream: StreamLink?
     private(set) var currentTime: Duration = .zero
     private(set) var duration: Duration = .zero
     private(set) var buffered: Duration = .zero
@@ -67,7 +70,7 @@ final class PlayerModel {
 
     /// The file's title metadata, else its file name.
     var displayTitle: String {
-        mediaInfo?.title ?? currentURL?.deletingPathExtension().lastPathComponent ?? "Halation"
+        mediaInfo?.title ?? stream?.fallbackTitle ?? currentURL?.deletingPathExtension().lastPathComponent ?? "Halation"
     }
 
     var recentFiles: RecentFiles { services.recents }
@@ -80,7 +83,7 @@ final class PlayerModel {
     var infoSections: [InfoSection] {
         guard let info = mediaInfo else { return [] }
         return InfoSections.build(
-            fileName: currentURL?.lastPathComponent ?? displayTitle, info: info, audio: selectedAudio,
+            fileName: stream?.fallbackTitle ?? currentURL?.lastPathComponent ?? displayTitle, info: info, audio: selectedAudio,
             outputMode: audioOutputMode, isHDRPlaybackEligible: isHDRPlaybackEligible, rate: rate,
             spatialAudioAvailable: !isCompatibilityEngine
         )
@@ -135,7 +138,7 @@ final class PlayerModel {
 
     init(
         services: PlayerServices = .live(),
-        engineFactory: @escaping EngineFactory = EngineRouter.engine(for:),
+        engineFactory: @escaping EngineFactory = EngineRouter.engine(opening:),
         compatibilityFactory: @escaping EngineFactory = EngineRouter.compatibilityEngine(for:)
     ) {
         self.services = services
@@ -157,21 +160,45 @@ final class PlayerModel {
 
     // MARK: Opening
 
-    /// Whether `url` is something the user can hand the player (a drop, Finder): a local file, not a web link or a folder.
+    /// Whether `url` is something the user can hand the player (a drop, Finder, another app): a local file or a
+    /// `halation://` link, not a plain web link or a folder.
     nonisolated static func canOpen(_ url: URL) -> Bool {
+        if StreamLink(link: url) != nil { return true }
         guard url.isFileURL, !url.hasDirectoryPath else { return false }
         return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true
     }
 
+    /// Opens a file. A playlist that names a web address, or a `halation://` link, opens the stream it points to.
     func open(_ url: URL, startAt: Duration? = nil, compatibility: Bool = false) {
+        if StreamLink.isPlaylist(url) {
+            guard let link = StreamLink(playlistFile: url) else {
+                close()
+                currentURL = url
+                state = .failed(.loadFailed("This playlist has no web address to play."))
+                return
+            }
+            open(link, startAt: startAt, compatibility: compatibility)
+        } else if let link = StreamLink(link: url) {
+            open(link, startAt: startAt, compatibility: compatibility)
+        } else {
+            openTask?.cancel()
+            openTask = Task { await performOpen(url, stream: nil, startAt: startAt, compatibility: compatibility) }
+        }
+    }
+
+    func open(_ link: StreamLink, startAt: Duration? = nil, compatibility: Bool = false) {
         openTask?.cancel()
-        openTask = Task { await performOpen(url, startAt: startAt, compatibility: compatibility) }
+        openTask = Task { await performOpen(link.url, stream: link, startAt: startAt, compatibility: compatibility) }
     }
 
     /// Reopens the file on the other engine at the same place: libmpv for a file the main engines play, and back.
     func toggleCompatibilityEngine() {
         guard let url = currentURL else { return }
-        open(url, startAt: currentTime, compatibility: !isCompatibilityEngine)
+        if let stream {
+            open(stream, startAt: currentTime, compatibility: !isCompatibilityEngine)
+        } else {
+            open(url, startAt: currentTime, compatibility: !isCompatibilityEngine)
+        }
     }
 
     func close() {
@@ -181,18 +208,24 @@ final class PlayerModel {
         currentURL = nil
     }
 
-    private func performOpen(_ url: URL, startAt: Duration?, compatibility: Bool) async {
+    private func performOpen(_ url: URL, stream link: StreamLink?, startAt: Duration?, compatibility: Bool) async {
         openGeneration += 1
         let generation = openGeneration
         teardown()
         currentURL = url
+        stream = link
         state = .loading
-        if url.startAccessingSecurityScopedResource() { scopedURL = url }
+        if link == nil, url.startAccessingSecurityScopedResource() { scopedURL = url }
         // Held while the file is open, so the folder can be listed and the next file opened.
-        folderScope = folderAccess.beginAccess(toFolderContaining: url)
+        folderScope = link == nil ? folderAccess.beginAccess(toFolderContaining: url) : nil
 
         do {
-            var engine = try (compatibility || preferences.forcesCompatibilityEngine) ? compatibilityFactory(url) : engineFactory(url)
+            var engine = try await (compatibility || preferences.forcesCompatibilityEngine) ? compatibilityFactory(url) : engineFactory(url)
+            // Finding out what a stream is takes a moment, and another open may have come in.
+            guard !Task.isCancelled, generation == openGeneration else {
+                engine.close()
+                throw CancellationError()
+            }
             attach(engine)
             do {
                 try await engine.load(url, startAt: startAt)
@@ -201,7 +234,7 @@ final class PlayerModel {
                 guard !Task.isCancelled, generation == openGeneration else { throw CancellationError() }
                 // The first engine can't play this file; libmpv may be able to.
                 discardEngine()
-                engine = try compatibilityFactory(url)
+                engine = try await compatibilityFactory(url)
                 attach(engine)
                 try await engine.load(url, startAt: startAt)
             }
@@ -209,8 +242,10 @@ final class PlayerModel {
             guard generation == openGeneration else { throw CancellationError() }
             applyTrackPreferences(to: engine)
             engine.play()
-            services.recents.note(url)
+            // A stream's address soon stops working, and may hold an access token, so it isn't kept in Open Recent.
+            if link == nil { services.recents.note(url) }
             if startAt == nil { offerResume(for: url) }
+            guard link == nil else { return }
             loadSidecarSubtitles(for: url)
             loadArtwork(from: engine)
             if cropsBlackBarsAutomatically {
@@ -320,6 +355,7 @@ final class PlayerModel {
         buffered = .zero
         isBuffering = false
         mediaInfo = nil
+        stream = nil
         audioTracks = []
         subtitleTracks = []
         selectedAudio = nil
@@ -539,6 +575,11 @@ final class PlayerModel {
         let cached = scrubThumbnails[bucket]
         scrubPreview = ScrubPreview(fraction: clamped, time: time, image: cached ?? scrubPreview?.image)
         guard cached == nil else { return }
+        // Stills come from all over the video; on a stream, fetching them would hold up playback.
+        guard stream == nil else {
+            scrubThumbnailsAvailable = false
+            return
+        }
         scrubTask = Task {
             let image = await engine.thumbnail(at: .seconds(Double(bucket) * step), maxSize: CGSize(width: 320, height: 180))
             guard !Task.isCancelled else { return }
@@ -967,6 +1008,10 @@ extension PlayerModel {
     /// user's own request, which always answers with a toast; the automatic run at open only speaks when it crops.
     func detectBlackBars(announce: Bool = true) {
         guard let engine, duration > .zero, !isDetectingBlackBars else { return }
+        guard stream == nil else {
+            if announce { showToast("Black bars can't be detected on a stream", symbol: "crop") }
+            return
+        }
         blackBarTask?.cancel()
         blackBarRun += 1
         let run = blackBarRun

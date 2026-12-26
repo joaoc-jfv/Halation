@@ -36,9 +36,18 @@ final class RemuxSession: @unchecked Sendable {
     }
 
     /// Pass the `probe` of an earlier session on the same file to skip probing it again (switching audio tracks), and
-    /// `audioStreamID` to play that track instead of choosing one.
-    static func start(url: URL, probe knownProbe: MKVProbeResult? = nil, audioStreamID: Int? = nil, preferredAudioLanguage: String?) async throws -> RemuxSession {
+    /// `audioStreamID` to play that track instead of choosing one. With `subtitles`, the text subtitles that cutting segments
+    /// comes across are added to that store, and `subtitlesChanged` is called.
+    static func start(
+        url: URL, probe knownProbe: MKVProbeResult? = nil, audioStreamID: Int? = nil, preferredAudioLanguage: String?,
+        subtitles: SubtitleCueStore? = nil, subtitlesChanged: @escaping @Sendable () -> Void = {}
+    ) async throws -> RemuxSession {
         var probe = if let knownProbe { knownProbe } else { try await MKVProbe.probe(url: url) }
+        // Without an index, or a length to tell a whole index from a partial one, a stream would have to be downloaded before it
+        // could be cut into segments. libmpv plays it as it comes.
+        guard url.isFileURL || (!probe.keyframes.isEmpty && probe.duration > .zero) else {
+            throw Failure(message: "This stream has no seek index.", retryWithCompatibilityEngine: true)
+        }
         if probe.keyframes.isEmpty, let video = probe.video.first, RemuxSupport.canCopyVideo(codec: video.codec) {
             // No Cues: the keyframes have to be found by reading the file.
             probe.keyframes = try await MKVProbe.scanKeyframes(url: url, videoIndex: video.id)
@@ -47,8 +56,11 @@ final class RemuxSession: @unchecked Sendable {
         try Task.checkCancellation()
 
         let converted = plan.audio.map { !RemuxSupport.canCopyAudio(codec: $0.codec) } ?? false
-        let muxer = try await SegmentMuxer.open(path: url.path, video: plan.video, audio: plan.audio, segments: plan.segments, transcodeAudio: converted)
-        let fileBytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        let muxer = try await SegmentMuxer.open(
+            path: url.mediaPath, video: plan.video, audio: plan.audio, segments: plan.segments, transcodeAudio: converted,
+            harvester: subtitles.map { SubtitleHarvester(streams: probe.subtitles, store: $0, changed: subtitlesChanged) }
+        )
+        let fileBytes = probe.byteCount
         guard let variant = HLSPlaylists.variant(
             video: plan.video, audio: plan.audio, audioConverted: converted, initSegment: muxer.initSegment, fileBytes: fileBytes, duration: probe.duration
         ) else {

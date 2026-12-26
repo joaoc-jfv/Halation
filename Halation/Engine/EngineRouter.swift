@@ -26,6 +26,18 @@ enum EngineRouter {
     @MainActor
     static func compatibilityEngine(for url: URL) throws -> any PlaybackEngine { MPVEngine() }
 
+    /// The engine for whatever the user opened: a file by its extension, a stream by its first bytes.
+    @MainActor
+    static func engine(opening url: URL) async throws -> any PlaybackEngine {
+        guard !url.isFileURL else { return try engine(for: url) }
+        let format = try await StreamFormat.detect(url)
+        return switch format {
+        case .matroska: RemuxEngine()
+        case .mp4, .hls: AVFoundationEngine(stream: format)
+        case .other: MPVEngine()
+        }
+    }
+
     @MainActor
     static func engine(for url: URL) throws -> any PlaybackEngine {
         switch route(forExtension: url.pathExtension) {

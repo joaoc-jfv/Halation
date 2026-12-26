@@ -55,10 +55,12 @@ final class RemuxEngine: PlaybackEngine {
         continuation.yield(.stateChanged(.loading))
         let session: RemuxSession
         do {
-            session = try await RemuxSession.start(url: url, preferredAudioLanguage: preferredAudioLanguage)
+            session = try await startSession(url: url, preferredAudioLanguage: preferredAudioLanguage)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // Closing a slow stream interrupts its reads, which then fail like any other.
+            try Task.checkCancellation()
             // A codec this engine can't copy or convert is libmpv's job; say nothing and let the model hand the file over.
             if (error as? RemuxSession.Failure)?.retryWithCompatibilityEngine == true { throw PlaybackError.needsCompatibilityMode }
             // The same goes for a readable file whose packets the mp4 muxer won't take.
@@ -85,7 +87,19 @@ final class RemuxEngine: PlaybackEngine {
         continuation.yield(.tracksChanged)
         inner.spokenLanguage = Self.spokenLanguage(of: session)
         try await inner.load(session.playbackURL, startAt: startAt)
-        startBackgroundWork(for: session, path: url.path)
+        // On a stream this would download the film again: its subtitles come from the segments as they are cut, and whether
+        // another audio track is Spatial shows once it plays.
+        if url.isFileURL { startBackgroundWork(for: session, path: url.path) }
+    }
+
+    private func startSession(
+        url: URL, probe: MKVProbeResult? = nil, audioStreamID: Int? = nil, preferredAudioLanguage: String?
+    ) async throws -> RemuxSession {
+        let continuation = continuation
+        return try await RemuxSession.start(
+            url: url, probe: probe, audioStreamID: audioStreamID, preferredAudioLanguage: preferredAudioLanguage,
+            subtitles: url.isFileURL ? nil : cues, subtitlesChanged: { continuation.yield(.tracksChanged) }
+        )
     }
 
     /// Once playback is under way: read the text subtitles out of the file, and find which other audio tracks are Spatial.
@@ -192,10 +206,10 @@ final class RemuxEngine: PlaybackEngine {
         guard let url, let probe, let resume = switchResume else { return }
         let fresh: RemuxSession
         do {
-            fresh = try await RemuxSession.start(url: url, probe: probe, audioStreamID: stream.id, preferredAudioLanguage: nil)
+            fresh = try await startSession(url: url, probe: probe, audioStreamID: stream.id, preferredAudioLanguage: nil)
         } catch {
             // Keep playing the track that was playing.
-            if !(error is CancellationError) {
+            if !(error is CancellationError), !Task.isCancelled {
                 currentAudioID = previous
                 switchResume = nil
                 continuation.yield(.tracksChanged)
@@ -203,6 +217,7 @@ final class RemuxEngine: PlaybackEngine {
             return
         }
         guard !Task.isCancelled else { fresh.stop(); return }
+        if let track = fresh.audioTrack { spatialFlags[stream.id] = track.isSpatial }
         let old = session
         session = fresh
         continuation.yield(.mediaInfoChanged(fresh.mediaInfo))

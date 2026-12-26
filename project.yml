@@ -44,6 +44,20 @@ targets:
               - public.avi
               - org.matroska.mkv
               - org.webmproject.webm
+          # A playlist naming one web address, which is how Stremio hands a stream to an external player.
+          - CFBundleTypeName: Playlist
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.m3u-playlist
+        # halation://x-callback-url/play?url=<address>&filename=<name>
+        CFBundleURLTypes:
+          - CFBundleURLName: Halation stream
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [halation]
+        # Streams can be plain http; this opens it for AVFoundation's media loading only.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsForMedia: true
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: org.matroska.mkv
             UTTypeDescription: Matroska Video

@@ -26,9 +26,10 @@ This document is the full build plan. It is written so that an engineer (or anot
 | 3.2 mpv polish: subtitles, thumbnails, Dolby Vision note | **Done** (see 3.2 notes). |
 | 3.3 real-file checks, compatibility switch, resize fix | **Done** (see 3.3 notes). |
 | 4.1 folder playlists, 4.2 black bars, 4.3 picture adjustments, 4.4 screenshots, 4.5 DMG script | **Done** (see the notes under §7 Phase 4). |
+| 4.6 streams: Stremio's M3U playlists, `halation://` links | **Done** (see the 4.6 notes). |
 | Security and bug review (October 2026) | **Done** (see the review notes after the 4.5 notes). |
 
-408 tests (`xcodebuild … test`); all pass except `anHDRFrameKeepsItsHDRColourInA10BitHEIC`, which fails on macOS 27 (the screenshot's colour space has no name there; not looked into yet). The Release app is 94 MB (universal binary; before libmpv it was 41 MB) and the disk image 43 MB. One commit per milestone; `git log` is the history.
+421 tests (`xcodebuild … test`); all pass except `anHDRFrameKeepsItsHDRColourInA10BitHEIC`, which fails on macOS 27 (the screenshot's colour space has no name there; not looked into yet). The Release app is 94 MB (universal binary; before libmpv it was 41 MB) and the disk image 43 MB. One commit per milestone; `git log` is the history.
 
 ### To start a session
 1. Read `CLAUDE.md`, this section, §7 Phase 2, and `Spikes/MKVRemux/README.md`.
@@ -69,7 +70,8 @@ This document is the full build plan. It is written so that an engineer (or anot
 - Sandbox: both `network.server` and `network.client` are needed for the loopback server (verified). The sandbox is enforced for network here.
 - AVFoundation can't describe HLS tracks (see 2.2 notes); `AVAssetResourceLoader` can't feed HLS media.
 - libavformat parses Matroska Cues lazily (first seek); the muxer needs `strict unofficial` for the Dolby Vision box and `delay_moov` for `dec3`. The details are in the spike README.
-- **Open media through `FFmpegInput.open`**, never `avformat_open_input` directly: it allows local files only (`protocol_whitelist=file`), the remuxer's readers pass `remuxFormats` so a manifest or concat list posing as an MKV is refused, and `SegmentMuxer` passes an interrupt so `close` can stop a read. Timestamps from a file go through `FFmpegTimestamp.seconds`, which turns nonsense into nil instead of a crash. The mpv options `access-references=no` and `demuxer-lavf-o=protocol_whitelist=[file]` keep libmpv off the network (see the review notes).
+- **Open media through `FFmpegInput.open`**, never `avformat_open_input` directly: a file can only reach files (`protocol_whitelist=file`) and a stream the user opened only http and https (pass `url.mediaPath`, not `url.path`, wherever a stream can come through), the remuxer's readers pass `remuxFormats` so a manifest or concat list posing as an MKV is refused, and `SegmentMuxer` passes an interrupt so `close` can stop a read. Timestamps from a file go through `FFmpegTimestamp.seconds`, which turns nonsense into nil instead of a crash. The mpv options `access-references=no` and `demuxer-lavf-o=protocol_whitelist=[file]` keep libmpv off the network (see the review notes).
+- **Running the tests**: they can be split over several `xcodebuild test-without-building` processes with `-only-testing`/`-skip-testing` after one `build-for-testing`. Leave the Halation windows they open alone: closing one ends that run's app, and the log then says "Restarting after unexpected exit" and its last summary covers only the tests after the restart.
 - **Audio can start late or have gaps** (a real film's E-AC-3 began at 8.5 s, after the logos). The mp4 muxer builds `dec3`/`dac3` from the first packet, so a cut without any AC-3/E-AC-3 comes out empty *without an error*. `SegmentMuxer` cuts such segments as video only and takes the init segment from a segment that has audio. The init segment must hold no empty edit: AVPlayer takes it off the length of the HLS timeline and ends the film early. A cut that still fails on opening goes to the compatibility engine.
 - **macOS 27 transcribes the sound into captions by itself** and AVPlayer selects them unless told not to, whatever the app's subtitle choice says (the option has the characteristic `public.machine-generated`; the SDK has no constant). `AVFoundationEngine` keeps them out of `subtitleTracks` and holds the selection to `showsGeneratedCaptions` (off by default; Audio & Subtitles panel and Subtitles menu; shown only while no subtitle is). For a remuxed file the system doesn't know the language and transcribes French as English, so they are offered only when the option's language matches the track's. Not available on libmpv or macOS 26.
 - Linking FFmpeg statically needs its dependencies (gmp, gnutls, nettle, hogweed, dav1d, uavs3d, lcms2) linked explicitly in `Packages/FFmpegKit/Package.swift`.
@@ -90,7 +92,7 @@ This document is the full build plan. It is written so that an engineer (or anot
 - **All the basics**: subtitles, audio track switching, audio output mode, crop/aspect, playback speed, Picture in Picture, media keys, resume, keyboard control.
 
 ### Non-goals (for now)
-- Streaming services, DRM, network shares/library servers (could come much later).
+- Streaming services, DRM, network shares/library servers (could come much later). Playing one web address another app hands over is supported since 4.6; browsing or finding videos is not.
 - Video editing or transcoding/export.
 - iOS/iPadOS/visionOS versions (keep the engine layer platform-neutral where it costs nothing, but don't design for them yet).
 - Object-based decoding of TrueHD or DTS:X height channels. No free decoder exists; those play as plain multichannel.
@@ -481,6 +483,17 @@ Review notes (October 2026, a security and bug pass over the whole app; the find
 - **mpv teardown**: `MPVHandle.destroy` no longer frees the handle while the event thread may still be waiting on it; if the thread doesn't stop within 10 s the instance is leaked rather than freed. Raw screenshots check the buffer size against stride × height; a seek's 3 s timeout only releases that seek.
 - Smaller: a black-bar run overtaken by the next file no longer clears the next run's flag; screenshot names are cut to 200 bytes (emoji titles) and written without overwriting; the loopback server checks segment indexes are not negative.
 - Not verified: that the interrupt really cuts short a read from a slow disk (the test shows `close` doesn't wait, not how fast a read gives up); the mpv teardown timeout path (it needs a hung mpv).
+
+**4.6 notes: streams (December 2026)**
+- **Why this way.** Stremio (5.1) has a "Play in external player" setting. On a Mac it offers MPV, IINA, Infuse and M3U Playlist: the first three start those apps by path or bundle ID, and the last saves a playlist holding one address and opens it with the default app. So Halation opens `.m3u` files that name a web address, and the user picks M3U Playlist in Stremio and makes Halation the default app for `.m3u`. No fork is needed.
+- **A named "Halation" entry** needs changes on Stremio's side: the list (`stremio-web`), the link it builds (`stremio-core`), and the Mac app's own list of players, whose source we couldn't find published. Halation's half is ready: `halation://x-callback-url/play?url=<address>&filename=<name>`, the shape Infuse uses.
+- **Opening.** `StreamLink` reads the playlist or link and takes only http and https; an HLS manifest or a list of local files is refused. `StreamFormat` picks the engine from the first bytes, because Stremio's addresses end in a number: Matroska goes to the remuxer, MP4 and HLS to AVFoundation (told the type outright), the rest to libmpv. An MP4 or HLS stream AVFoundation can't play, or an MKV without Cues, goes to libmpv too.
+- **What a stream doesn't do**, because it would fetch the film a second time or jump around in it: scrub stills, posters, black-bar detection, and checking the audio tracks that aren't playing for Spatial Audio. Subtitles come from the packets the segment muxer reads anyway (`SubtitleHarvester`), so a line that began before the place jumped to is missed.
+- **Privacy.** An address can hold an access token: streams aren't put in Open Recent, and resume positions keep only a digest of the address.
+- **Network.** 60 s without data ends a read. A dropped connection is retried, and a cut gives up after about 20 s (`Interrupt.watched`; the Matroska reader kept trying for three minutes before that). A segment cut short this way fails instead of being kept. HTTPS certificates are checked. `NSAllowsArbitraryLoadsForMedia` lets AVFoundation play plain http.
+- Checked in the real app (sandboxed Debug build): the 4K Dolby Vision file served by a local range server at an address without an extension, opened from a playlist in Stremio's format and from a `halation://` link. It plays as Dolby Vision 8.1 with Spatial Audio, reading about 200 MB in the first 9 s and then only what it needs.
+- **Not checked:** pressing play in Stremio itself, a torrent that is still finding peers, a slow or dropping internet connection during playback, and a video over https in the app (FFmpeg opening an https address and refusing bad certificates was checked on its own).
+- Not possible from here: Stremio isn't told where playback stopped, and subtitles from its add-ons aren't passed on.
 
 ---
 

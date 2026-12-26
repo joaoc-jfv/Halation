@@ -82,7 +82,7 @@ final class MPVEngine: PlaybackEngine {
             throw failure
         }
         mpv = handle
-        thumbnailer = MPVThumbnailer(path: url.path)
+        thumbnailer = url.isFileURL ? MPVThumbnailer(path: url.path) : nil
         for name in ["time-pos", "duration", "pause", "eof-reached", "paused-for-cache", "track-list", "video-params", "chapter-list", "demuxer-cache-time"] {
             handle.observe(name)
         }
@@ -98,7 +98,7 @@ final class MPVEngine: PlaybackEngine {
             for await event in stream { self?.handle(event) }
         }
 
-        var arguments = ["loadfile", url.path, "replace", "-1"]
+        var arguments = ["loadfile", url.mediaPath, "replace", "-1"]
         if let startAt, startAt > .zero { arguments.append("start=\(startAt.seconds)") }
         let failure: PlaybackError? = await withTaskCancellationHandler {
             do {
@@ -131,6 +131,7 @@ final class MPVEngine: PlaybackEngine {
             ("save-position-on-quit", "no"), ("volume-max", "100"), ("target-colorspace-hint", hdr ? "yes" : "no"),
             // A local file must not lead to the network, which the sandbox allows for the loopback server: no following of
             // playlists, EDL or linked files, and libavformat (an HLS manifest posing as a video) opens local files only.
+            // A stream the user opened is fetched by mpv itself, outside this whitelist, and can't lead anywhere else either.
             ("access-references", "no"), ("load-unsafe-playlists", "no"), ("demuxer-lavf-o", "protocol_whitelist=[file]"),
         ]
         if let audioLanguage { options.append(("alang", audioLanguage)) }

@@ -40,6 +40,8 @@ struct MKVProbeResult: Equatable, Sendable {
     /// Start of every video keyframe, ascending, read from the container's index (the Matroska Cues).
     /// Empty when the file has no index; the remuxer then has to scan.
     var keyframes: [Duration]
+    /// The size of the file or stream, 0 when the server doesn't say.
+    var byteCount: Int64 = 0
 
     var video: [ProbedStream] { streams.filter { $0.kind == .video } }
     var audio: [ProbedStream] { streams.filter { $0.kind == .audio } }
@@ -62,12 +64,12 @@ enum MKVProbe {
 
     /// Runs off the calling actor: opening and probing reads from disk.
     static func probe(url: URL) async throws -> MKVProbeResult {
-        let path = url.path
-        return try await Task.detached(priority: .userInitiated) { try probe(path: path) }.value
+        let path = url.mediaPath
+        return try await FFmpegInput.interruptible { try probe(path: path, interrupt: $0) }
     }
 
-    static func probe(path: String) throws -> MKVProbeResult {
-        let context = try open(path)
+    static func probe(path: String, interrupt: FFmpegInput.Interrupt? = nil) throws -> MKVProbeResult {
+        let context = try open(path, interrupt: interrupt)
         var opened: UnsafeMutablePointer<AVFormatContext>? = context
         defer { avformat_close_input(&opened) }
         let code = avformat_find_stream_info(context, nil)
@@ -90,7 +92,8 @@ enum MKVProbe {
             duration: duration,
             streams: streams,
             chapters: chapters(of: context),
-            keyframes: isCompleteIndex(keyframes, duration: duration) ? keyframes : []
+            keyframes: isCompleteIndex(keyframes, duration: duration) ? keyframes : [],
+            byteCount: max(0, avio_size(context.pointee.pb))
         )
     }
 
@@ -222,10 +225,10 @@ enum MKVProbe {
         return name == "unknown" || name == "unspecified" ? nil : name
     }
 
-    /// Opens `path` for reading: a local file, in one of the containers the remuxer handles.
-    static func open(_ path: String) throws -> UnsafeMutablePointer<AVFormatContext> {
+    /// Opens `path` for reading: a local file or a stream, in one of the containers the remuxer handles.
+    static func open(_ path: String, interrupt: FFmpegInput.Interrupt? = nil) throws -> UnsafeMutablePointer<AVFormatContext> {
         do {
-            return try FFmpegInput.open(path: path, formats: FFmpegInput.remuxFormats)
+            return try FFmpegInput.open(path: path, formats: FFmpegInput.remuxFormats, interrupt: interrupt)
         } catch {
             throw Failure.cannotOpen(message(for: error.code))
         }

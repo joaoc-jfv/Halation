@@ -28,7 +28,9 @@ final class SegmentMuxer: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "halation.segment-muxer", qos: .userInitiated)
     /// Raised by `close`; libavformat polls it during reads.
-    private let interrupt = FFmpegInput.Interrupt()
+    private let interrupt: FFmpegInput.Interrupt
+    /// Set for a stream: picks the subtitles out of what every cut reads.
+    private let harvester: SubtitleHarvester?
     /// For tests: the serial queue every cut runs on.
     var queueForTesting: DispatchQueue { queue }
     private let segments: [SegmentSpec]
@@ -44,16 +46,34 @@ final class SegmentMuxer: @unchecked Sendable {
     private var cachedBytes = 0
     private static let cacheLimit = 160 * 1024 * 1024
 
-    /// Opens the file, and cuts segment 0 to get the init segment.
-    static func open(path: String, video: ProbedStream, audio: ProbedStream?, segments: [SegmentSpec], transcodeAudio: Bool = false) async throws -> SegmentMuxer {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue(label: "halation.segment-muxer.open", qos: .userInitiated).async {
-                continuation.resume(with: Result { try SegmentMuxer(path: path, video: video, audio: audio, segments: segments, transcodeAudio: transcodeAudio) })
+    /// Opens the file, and cuts segment 0 to get the init segment. Cancelling the task interrupts it.
+    static func open(
+        path: String, video: ProbedStream, audio: ProbedStream?, segments: [SegmentSpec], transcodeAudio: Bool = false,
+        harvester: SubtitleHarvester? = nil
+    ) async throws -> SegmentMuxer {
+        let interrupt = FFmpegInput.Interrupt()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue(label: "halation.segment-muxer.open", qos: .userInitiated).async {
+                    continuation.resume(with: Result {
+                        try SegmentMuxer(
+                            path: path, video: video, audio: audio, segments: segments, transcodeAudio: transcodeAudio,
+                            harvester: harvester, interrupt: interrupt
+                        )
+                    })
+                }
             }
+        } onCancel: {
+            interrupt.raise()
         }
     }
 
-    private init(path: String, video: ProbedStream, audio: ProbedStream?, segments: [SegmentSpec], transcodeAudio: Bool) throws {
+    private init(
+        path: String, video: ProbedStream, audio: ProbedStream?, segments: [SegmentSpec], transcodeAudio: Bool,
+        harvester: SubtitleHarvester?, interrupt: FFmpegInput.Interrupt
+    ) throws {
+        self.harvester = harvester
+        self.interrupt = interrupt
         guard let first = segments.first else { throw Failure.cannotCut("the file has no video keyframes") }
         self.segments = segments
         videoIndex = video.id
@@ -75,7 +95,7 @@ final class SegmentMuxer: @unchecked Sendable {
             avformat_close_input(&opened)
             throw Failure.cannotOpen("the file changed while it was being opened")
         }
-        for index in 0..<Int(context.pointee.nb_streams) where index != video.id && index != audio?.id {
+        for index in 0..<Int(context.pointee.nb_streams) where index != video.id && index != audio?.id && harvester?.wants(index) != true {
             context.pointee.streams[index]?.pointee.discard = AVDISCARD_ALL
         }
         input = context
@@ -88,7 +108,7 @@ final class SegmentMuxer: @unchecked Sendable {
 
         // Segment 0 is cut with the same code as every other; its leading boxes are the init segment.
         do {
-            var cut = try Self.cut(first, from: context, videoIndex: video.id, audioIndex: audio?.id, transcoder: transcoder)
+            var cut = try Self.cut(first, from: context, videoIndex: video.id, audioIndex: audio?.id, transcoder: transcoder, harvester: harvester)
             var described = Self.split(cut.bytes)
             if described == nil, let audio {
                 // No audio in the first segment (see `split`). The init segment must still describe the audio track, so it
@@ -165,7 +185,7 @@ final class SegmentMuxer: @unchecked Sendable {
         }
         guard let input, !interrupt.isRaised else { throw Failure.cannotCut("the file was closed") }
         let spec = segments[index]
-        var cut = try Self.cut(spec, from: input, videoIndex: videoIndex, audioIndex: audioIndex, transcoder: transcoder)
+        var cut = try Self.cut(spec, from: input, videoIndex: videoIndex, audioIndex: audioIndex, transcoder: transcoder, harvester: harvester)
         var fragments = Self.split(cut.bytes)?.fragments
         if fragments == nil, audioIndex != nil, !interrupt.isRaised {
             // A stretch without audio (see `split`): the video alone.
@@ -234,7 +254,16 @@ final class SegmentMuxer: @unchecked Sendable {
 
     /// Seeks to `spec.start` and muxes video and audio up to `spec.end` with a fresh muxer. Returns ftyp, moov and the
     /// fragments, as the muxer wrote them (timestamps relative to `spec.start`).
-    private static func cut(_ spec: SegmentSpec, from input: UnsafeMutablePointer<AVFormatContext>, videoIndex: Int, audioIndex: Int?, transcoder: AudioTranscoder?) throws -> Cut {
+    private static func cut(
+        _ spec: SegmentSpec, from input: UnsafeMutablePointer<AVFormatContext>, videoIndex: Int, audioIndex: Int?, transcoder: AudioTranscoder?,
+        harvester: SubtitleHarvester? = nil
+    ) throws -> Cut {
+        defer { harvester?.flush() }
+        // Left over from an earlier cut whose connection dropped; this one starts afresh.
+        input.pointee.pb?.pointee.error = 0
+        let interrupt = FFmpegInput.Interrupt.of(input)
+        interrupt?.watched = input.pointee.pb
+        defer { interrupt?.watched = nil }
         let start = spec.start.seconds
         let end = spec.end?.seconds
         let videoStream = input.pointee.streams[videoIndex]!
@@ -328,6 +357,10 @@ final class SegmentMuxer: @unchecked Sendable {
         while !(videoDone && audioDone), av_read_frame(input, packet) >= 0 {
             defer { av_packet_unref(packet) }
             let index = Int(packet.pointee.stream_index)
+            if let harvester, harvester.wants(index), let stream = input.pointee.streams[index] {
+                harvester.take(packet, timeBase: stream.pointee.time_base)
+                continue
+            }
             guard let mapped = outputIndex[index], packet.pointee.pts != noPTS else { continue }
             let stream = input.pointee.streams[index]!
             let time = Double(packet.pointee.pts) * av_q2d(stream.pointee.time_base)
@@ -354,6 +387,10 @@ final class SegmentMuxer: @unchecked Sendable {
             av_packet_rescale_ts(packet, stream.pointee.time_base, output.pointee.streams[Int(mapped)]!.pointee.time_base)
             code = av_interleaved_write_frame(output, packet)
             guard code >= 0 else { throw Failure.cannotCut(message(code)) }
+        }
+        // A read that failed (a dropped connection, not the end of the file) leaves a short segment, which must not be kept.
+        if !(videoDone && audioDone), let io = input.pointee.pb, FFmpegInput.hasFailed(io) {
+            throw Failure.cannotCut("the connection was lost")
         }
         if let transcoder {
             // The last segment drains the converter; every other one leaves its state for the segment that follows.

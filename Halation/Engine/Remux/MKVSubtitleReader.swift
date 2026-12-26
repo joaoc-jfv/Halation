@@ -68,24 +68,13 @@ enum MKVSubtitleReader {
             lastReport = .now
         }
 
-        let noPTS = Int64.min
         while av_read_frame(context, packet) >= 0 {
             defer { av_packet_unref(packet) }
             if Task.isCancelled { return }
             let index = Int(packet.pointee.stream_index)
-            guard let codec = codecs[index], let stream = context.pointee.streams[index], packet.pointee.size > 0,
-                  let data = packet.pointee.data
-            else { continue }
-            let pts = packet.pointee.pts != noPTS ? packet.pointee.pts : packet.pointee.dts
-            guard let seconds = FFmpegTimestamp.seconds(pts, timeBase: stream.pointee.time_base),
-                  // A subtitle line is a few hundred bytes; anything far bigger isn't one worth drawing.
-                  packet.pointee.size <= maximumPacketSize
-            else { continue }
-            let start = Duration.seconds(max(0, seconds))
-            let length = FFmpegTimestamp.seconds(packet.pointee.duration, timeBase: stream.pointee.time_base)
-                .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? defaultCueDuration
-            guard let text = text(fromPacket: Array(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))), codec: codec) else { continue }
-            cues[index, default: []].append(SubtitleCue(start: start, end: start + length, text: text))
+            guard let codec = codecs[index], let stream = context.pointee.streams[index] else { continue }
+            guard let cue = cue(from: packet, codec: codec, timeBase: stream.pointee.time_base) else { continue }
+            cues[index, default: []].append(cue)
             changed.insert(index)
             if ContinuousClock.now - lastReport >= .seconds(1) { report() }
         }
@@ -93,6 +82,53 @@ enum MKVSubtitleReader {
     }
 
     static let maximumPacketSize: Int32 = 64 * 1024
+
+    /// The line one packet of a text track holds, or nil if it has none to show.
+    static func cue(from packet: UnsafeMutablePointer<AVPacket>, codec: String, timeBase: AVRational) -> SubtitleCue? {
+        let pts = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+        guard packet.pointee.size > 0, let data = packet.pointee.data, let seconds = FFmpegTimestamp.seconds(pts, timeBase: timeBase),
+              // A subtitle line is a few hundred bytes; anything far bigger isn't one worth drawing.
+              packet.pointee.size <= maximumPacketSize,
+              let text = text(fromPacket: Array(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))), codec: codec)
+        else { return nil }
+        let start = Duration.seconds(max(0, seconds))
+        let length = FFmpegTimestamp.seconds(packet.pointee.duration, timeBase: timeBase)
+            .flatMap { $0 > 0 ? Duration.seconds($0) : nil } ?? defaultCueDuration
+        return SubtitleCue(start: start, end: start + length, text: text)
+    }
+}
+
+/// Collects the subtitles of a stream from the packets the segment muxer reads anyway. The pass over the whole file that
+/// `MKVSubtitleReader.read` makes would download the film a second time. Segments are cut ahead of the playhead, so the lines are
+/// there in time; a line that began before the place the user jumped to is missed.
+///
+/// Used from the muxer's queue only.
+final class SubtitleHarvester: @unchecked Sendable {
+    private let codecs: [Int: String]
+    private let store: SubtitleCueStore
+    private let changed: @Sendable () -> Void
+    private var pending: [Int: [SubtitleCue]] = [:]
+
+    init(streams: [ProbedStream], store: SubtitleCueStore, changed: @escaping @Sendable () -> Void) {
+        codecs = Dictionary(uniqueKeysWithValues: streams.filter { MKVSubtitleReader.isTextCodec($0.codec) }.map { ($0.id, $0.codec) })
+        self.store = store
+        self.changed = changed
+    }
+
+    func wants(_ index: Int) -> Bool { codecs[index] != nil }
+
+    func take(_ packet: UnsafeMutablePointer<AVPacket>, timeBase: AVRational) {
+        let index = Int(packet.pointee.stream_index)
+        guard let codec = codecs[index], let cue = MKVSubtitleReader.cue(from: packet, codec: codec, timeBase: timeBase) else { return }
+        pending[index, default: []].append(cue)
+    }
+
+    /// Publishes what the last cut found.
+    func flush() {
+        guard !pending.isEmpty else { return }
+        if store.insert(pending) { changed() }
+        pending = [:]
+    }
 }
 
 /// Cue lists the scan has found so far, safe to read from the main actor while the scan writes from its own thread.
@@ -103,6 +139,22 @@ final class SubtitleCueStore: @unchecked Sendable {
 
     func update(_ new: [Int: SubtitleCueList]) {
         lock.withLock { lists.merge(new) { _, new in new } }
+    }
+
+    /// Adds lines to the lists, skipping the ones already there (a segment can be cut twice). Returns whether any were new.
+    func insert(_ found: [Int: [SubtitleCue]]) -> Bool {
+        lock.withLock {
+            var changed = false
+            for (id, cues) in found {
+                var all = lists[id]?.cues ?? []
+                let count = all.count
+                for cue in cues where !all.contains(cue) { all.append(cue) }
+                guard all.count > count else { continue }
+                lists[id] = SubtitleCueList(all)
+                changed = true
+            }
+            return changed
+        }
     }
 
     func markFinished() { lock.withLock { finished = true } }

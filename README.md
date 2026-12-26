@@ -27,6 +27,10 @@ Works on Apple silicon and Intel Macs running macOS 26 or later. Prefer to build
 
 MKV and WebM play by remuxing on the fly (HEVC or H.264 video; AAC, AC-3, E-AC-3, ALAC and FLAC audio is copied as it is, and DTS, TrueHD, Opus, MP3 and the like are converted to AAC), with audio switching, text subtitles and scrub previews. Everything else (AVI, WMV, FLV, VP9, MPEG-4, ...) plays in compatibility mode through libmpv, which also draws styled ASS subtitles and adds picture adjustments (brightness, contrast, saturation). Video ▸ Compatibility Engine plays any file that way.
 
+### Playing from Stremio
+
+In Stremio, set Settings ▸ Player ▸ Play in external player to **M3U Playlist**. Then make Halation the default app for `.m3u` files: select one in Finder, press ⌘I, choose Halation under "Open with" and click Change All. Pressing play in Stremio now opens the video in Halation. Scrub previews are off for streams, and Stremio isn't told where you stopped.
+
 ## Keyboard
 
 | Key | Action |

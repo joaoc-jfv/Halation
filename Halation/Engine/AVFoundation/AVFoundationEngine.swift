@@ -61,7 +61,11 @@ final class AVFoundationEngine: PlaybackEngine {
         supportsSpatialAudio: true
     )
 
-    init() {
+    /// Set for a stream from the web. One that AVFoundation can't play goes to the compatibility engine.
+    private let stream: StreamFormat?
+
+    init(stream: StreamFormat? = nil) {
+        self.stream = stream
         (events, continuation) = AsyncStream.makeStream(of: PlaybackEvent.self)
         surface = PlayerLayerView(player: player)
         installPlayerObservers()
@@ -79,7 +83,7 @@ final class AVFoundationEngine: PlaybackEngine {
         resetPlaybackFlags()
         setState(.loading)
 
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url, options: stream?.mimeType.map { [AVURLAssetOverrideMIMETypeKey: $0] })
         let info: MediaInfo
         let audio: AVMediaSelectionGroup?
         let subtitles: AVMediaSelectionGroup?
@@ -95,6 +99,7 @@ final class AVFoundationEngine: PlaybackEngine {
             duration = loadedDuration
         } catch {
             guard generation == loadGeneration else { throw CancellationError() }
+            if stream != nil { throw PlaybackError.needsCompatibilityMode }
             let failure = error as? PlaybackError ?? .loadFailed(error.localizedDescription)
             setState(.failed(failure))
             throw failure
