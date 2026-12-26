@@ -14,11 +14,22 @@ enum MKVFixture {
         var assSubtitle: String?
         /// Adds an uncompressed PCM audio track (a sine wave, 48 kHz) that AVPlayer can't take as it is, so the remuxer has to convert it.
         var pcmAudio: (language: String, channels: Int)?
+        /// Adds a silent mono E-AC-3 track that only has packets inside these ranges (seconds), like a film whose sound starts
+        /// after the opening logos. An empty array adds a track with no packets at all.
+        var eac3Audio: [Range<Double>]?
         /// Live mode writes no Cues, like a file recorded without an index.
         var withoutCues = false
     }
 
     enum Failure: Error { case ffmpeg(String, Int32) }
+
+    /// One silent E-AC-3 frame (48 kHz mono, 32 kb/s, 1536 samples), encoded once with the ffmpeg command-line tool.
+    private static let silentEAC3Frame: [UInt8] = {
+        let hex = "0b77003f3287c00000075001ff3abe7cf9f3e7cf9f3e7cf9f3e7cf9f3e7cf9f3e7c00000dad6b5ad6b5ad6b5ad6a400001b5ad6b5ad6b5ad6b5ad480"
+            + "00036b5ad6b5ad6b5ad6b5a9000006d6b5ad6b5ad6b5ad6b5200000dad6b5ad6b5ad6b5ad6a400001b5ad6b5ad6b5ad6b5ad48000000000000000000000000000000c921"
+        let digits = Array(hex)
+        return stride(from: 0, to: digits.count, by: 2).map { UInt8(String(digits[$0...$0 + 1]), radix: 16)! }
+    }()
 
     private static func check(_ code: Int32, _ what: String) throws {
         if code < 0 { throw Failure.ffmpeg(what, code) }
@@ -78,6 +89,20 @@ enum MKVFixture {
             stream.pointee.time_base = AVRational(num: 1, den: 48000)
             av_dict_set(&stream.pointee.metadata, "language", pcm.language, 0)
             pcmStream = stream
+        }
+
+        var eac3Stream: UnsafeMutablePointer<AVStream>?
+        if options.eac3Audio != nil {
+            let stream = avformat_new_stream(output, nil)!
+            let parameters = stream.pointee.codecpar!
+            parameters.pointee.codec_type = AVMEDIA_TYPE_AUDIO
+            parameters.pointee.codec_id = AV_CODEC_ID_EAC3
+            parameters.pointee.sample_rate = 48000
+            parameters.pointee.frame_size = 1536
+            av_channel_layout_default(&parameters.pointee.ch_layout, 1)
+            stream.pointee.time_base = AVRational(num: 1, den: 1000)
+            av_dict_set(&stream.pointee.metadata, "language", "eng", 0)
+            eac3Stream = stream
         }
 
         var assStream: UnsafeMutablePointer<AVStream>?
@@ -142,6 +167,28 @@ enum MKVFixture {
             }
         }
 
+        var eac3Frame = 0
+        func writeEAC3(upTo seconds: Double) throws {
+            guard let eac3Stream, let ranges = options.eac3Audio else { return }
+            let packet = av_packet_alloc()!
+            defer { var owned: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&owned) }
+            let limit = min(seconds, Double(input.pointee.duration) / Double(AV_TIME_BASE))
+            while Double(eac3Frame) * 0.032 < limit {
+                let time = Double(eac3Frame) * 0.032
+                eac3Frame += 1
+                guard ranges.contains(where: { $0.contains(time) }) else { continue }
+                try check(av_new_packet(packet, Int32(silentEAC3Frame.count)), "packet")
+                packet.pointee.data.update(from: silentEAC3Frame, count: silentEAC3Frame.count)
+                packet.pointee.stream_index = eac3Stream.pointee.index
+                packet.pointee.pts = Int64((time * 1000).rounded())
+                packet.pointee.dts = packet.pointee.pts
+                packet.pointee.duration = 32
+                packet.pointee.flags |= AV_PKT_FLAG_KEY
+                av_packet_rescale_ts(packet, AVRational(num: 1, den: 1000), eac3Stream.pointee.time_base)
+                try check(av_interleaved_write_frame(output, packet), "write eac3")
+            }
+        }
+
         if let assStream {
             let packet = av_packet_alloc()!
             defer { var owned: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&owned) }
@@ -169,11 +216,13 @@ enum MKVFixture {
             let inputStream = input.pointee.streams[Int(packet.pointee.stream_index)]!
             guard let mapped = outputIndex[packet.pointee.stream_index] else { continue }
             try writePCM(upTo: Double(packet.pointee.pts) * av_q2d(inputStream.pointee.time_base))
+            try writeEAC3(upTo: Double(packet.pointee.pts) * av_q2d(inputStream.pointee.time_base))
             packet.pointee.stream_index = mapped
             av_packet_rescale_ts(packet, inputStream.pointee.time_base, output.pointee.streams[Int(mapped)]!.pointee.time_base)
             try check(av_interleaved_write_frame(output, packet), "write")
         }
         try writePCM(upTo: .infinity)
+        try writeEAC3(upTo: .infinity)
         try check(av_write_trailer(output), "trailer")
         avio_closep(&output.pointee.pb)
         return target

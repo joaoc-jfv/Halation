@@ -56,6 +56,42 @@ private struct Clip {
         }
     }
 
+    @Test func cutsSegmentsThatHaveNoAudio() async throws {
+        // The sound starts at 5 s and has a gap from 8 to 12: segments 0 and 2 have none, segment 1 starts without it.
+        let clip = try await Clip(seconds: 16, audio: [], options: .init(eac3Audio: [5..<8, 12..<16]))
+        defer { clip.cleanUp() }
+        let probe = try await MKVProbe.probe(url: clip.mkv)
+        let segments = SegmentPlanner.plan(keyframes: probe.keyframes, duration: probe.duration, target: .seconds(4))
+        #expect(segments.count == 4)
+        let muxer = try await SegmentMuxer.open(path: clip.mkv.path, video: probe.video[0], audio: probe.audio[0], segments: segments)
+        defer { muxer.close() }
+        let info = try #require(MP4Boxes.initInfo(muxer.initSegment))
+        #expect(info.tracks.map(\.trackID) == [1, 2])
+        #expect(MP4Boxes.payload(of: "dec3", in: muxer.initSegment) != nil)
+        #expect(info.tracks.indices.allSatisfy { info.emptyEditTicks(track: $0) == 0 })
+
+        let expected: [[Double]] = [[0], [4, 5], [8], [12, 12]]
+        for (index, starts) in expected.enumerated() {
+            let data = Array(try await muxer.segment(index))
+            var shown: [Int: Double] = [:]
+            for timing in MP4Boxes.firstFragmentTiming(data, trackIDs: [1, 2]) { shown[timing.track] = presentation(of: timing, info: info) }
+            #expect(shown.count == starts.count, "segment \(index)")
+            for (track, start) in starts.enumerated() {
+                #expect(abs((shown[track] ?? -1) - start) < 0.06, "segment \(index) track \(track): \(shown) vs \(starts)")
+            }
+        }
+    }
+
+    @Test func refusesAnAudioTrackWithNoPackets() async throws {
+        let clip = try await Clip(seconds: 6, audio: [], options: .init(eac3Audio: []))
+        defer { clip.cleanUp() }
+        let probe = try await MKVProbe.probe(url: clip.mkv)
+        let segments = SegmentPlanner.plan(keyframes: probe.keyframes, duration: probe.duration, target: .seconds(3))
+        await #expect(throws: SegmentMuxer.Failure.cannotCut("the audio track is empty")) {
+            _ = try await SegmentMuxer.open(path: clip.mkv.path, video: probe.video[0], audio: probe.audio[0], segments: segments)
+        }
+    }
+
     @Test func servesRepeatedRequestsFromTheCacheAndRejectsBadIndexes() async throws {
         let clip = try await Clip(seconds: 8)
         defer { clip.cleanUp() }
@@ -143,6 +179,34 @@ private struct Clip {
 
         model.seek(to: .seconds(13), precise: true)
         await waitUntil("the end", timeout: .seconds(15)) { model.state == .ended }
+    }
+
+    /// 8.5 s: no audio in the first segment. 2.5 s: it starts partway through the first segment.
+    @Test(arguments: [8.5, 2.5]) func playsAFileWhoseAudioStartsLate(at start: Double) async throws {
+        let clip = try await Clip(seconds: 14, audio: [], options: .init(eac3Audio: [start..<14]))
+        defer { clip.cleanUp() }
+        let model = player()
+        defer { model.close() }
+        model.open(clip.mkv)
+        await waitUntil("playback", timeout: .seconds(15)) { model.state == .playing }
+        #expect(model.mediaInfo?.engineName == "AVFoundation (remuxed)")
+        #expect(model.audioTracks.count == 1)
+        model.seek(to: .seconds(5), precise: true)
+        await waitUntil("the end", timeout: .seconds(20)) { model.state == .ended }
+        // Not cut short by the silence at the start.
+        #expect(model.currentTime.seconds > 13.5)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func handsAFileItCannotCutToTheCompatibilityEngine() async throws {
+        let clip = try await Clip(seconds: 6, audio: [], options: .init(eac3Audio: []))
+        defer { clip.cleanUp() }
+        let model = player()
+        defer { model.close() }
+        model.open(clip.mkv)
+        await waitUntil("playback", timeout: .seconds(15)) { model.state == .playing }
+        #expect(model.errorMessage == nil)
+        #expect(model.mediaInfo?.engineName != "AVFoundation (remuxed)")
     }
 
     @Test func picksTheAudioTrackFromTheRememberedLanguage() async throws {

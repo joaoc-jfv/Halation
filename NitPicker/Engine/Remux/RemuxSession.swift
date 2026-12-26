@@ -138,8 +138,8 @@ final class RemuxSession: @unchecked Sendable {
     /// Whether an audio track that isn't playing carries Spatial Audio objects. Only the muxer can tell (it reads the
     /// E-AC-3 bitstream), so this opens one briefly and looks at the init segment it writes.
     static func detectSpatial(path: String, video: ProbedStream, audio: ProbedStream, segments: [SegmentSpec]) async -> Bool {
-        guard audio.codec == "eac3", let first = segments.first,
-              let muxer = try? await SegmentMuxer.open(path: path, video: video, audio: audio, segments: [first])
+        guard audio.codec == "eac3",
+              let muxer = try? await SegmentMuxer.open(path: path, video: video, audio: audio, segments: segments)
         else { return false }
         defer { muxer.close() }
         return isSpatial(audio, initSegment: muxer.initSegment)

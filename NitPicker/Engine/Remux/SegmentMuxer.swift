@@ -5,7 +5,8 @@ import Foundation
 /// comes from `Spikes/MKVRemux`).
 ///
 /// Each segment is made by seeking the demuxer to its keyframe and writing the packets through a fresh mp4 muxer.
-/// Segment 0 also provides the init segment that every segment shares. The muxer rebases each run to zero, so the
+/// Segment 0 also provides the init segment that every segment shares (or, when the audio starts later than that, the
+/// first segment that has audio). The muxer rebases each run to zero, so the
 /// fragments' `tfdt` is rewritten to the segment's real place on the timeline, measured against that shared init.
 ///
 /// libavformat contexts are not thread-safe, so everything runs on one serial queue. `close` doesn't wait for it: it interrupts the
@@ -86,22 +87,29 @@ final class SegmentMuxer: @unchecked Sendable {
         }
 
         // Segment 0 is cut with the same code as every other; its leading boxes are the init segment.
-        let cut: Cut
-        do { cut = try Self.cut(first, from: context, videoIndex: video.id, audioIndex: audio?.id, transcoder: transcoder) } catch {
+        do {
+            var cut = try Self.cut(first, from: context, videoIndex: video.id, audioIndex: audio?.id, transcoder: transcoder)
+            var described = Self.split(cut.bytes)
+            if described == nil, let audio {
+                // No audio in the first segment (see `split`). The init segment must still describe the audio track, so it
+                // comes from a segment that has some, and segment 0 itself is video only.
+                guard let spec = try Self.firstSegment(withAudio: audio.id, in: segments, videoIndex: video.id, of: context) else {
+                    throw Failure.cannotCut("the audio track is empty")
+                }
+                described = Self.split(try Self.cut(spec, from: context, videoIndex: video.id, audioIndex: audio.id, transcoder: transcoder).bytes)
+                cut = try Self.cut(first, from: context, videoIndex: video.id, audioIndex: nil, transcoder: nil)
+            }
+            if described != nil { MP4Boxes.removeAudioDelay(&described!.initSegment) }
+            guard let initBytes = described?.initSegment, let info = MP4Boxes.initInfo(initBytes), let fragments = Self.split(cut.bytes)?.fragments else {
+                throw Failure.cannotCut("the muxer produced no fragments")
+            }
+            initSegment = initBytes
+            initInfo = info
+            remember(Data(Self.retimed(fragments, cut: cut, spec: first, origin: origin, info: info)), at: 0)
+        } catch {
             avformat_close_input(&input)
             throw error
         }
-        let raw = cut.bytes
-        guard let firstFragment = MP4Boxes.children(of: raw).first(where: { $0.type == "moof" }),
-              let info = MP4Boxes.initInfo(Array(raw[0..<firstFragment.offset]))
-        else {
-            avformat_close_input(&input)
-            throw Failure.cannotCut("the muxer produced no fragments")
-        }
-        initSegment = Array(raw[0..<firstFragment.offset])
-        initInfo = info
-        let fragments = Self.retimed(Array(raw[firstFragment.offset...]), cut: cut, spec: first, origin: origin, info: info)
-        remember(Data(fragments), at: 0)
     }
 
     deinit {
@@ -157,15 +165,17 @@ final class SegmentMuxer: @unchecked Sendable {
         }
         guard let input, !interrupt.isRaised else { throw Failure.cannotCut("the file was closed") }
         let spec = segments[index]
-        let cut = try Self.cut(spec, from: input, videoIndex: videoIndex, audioIndex: audioIndex, transcoder: transcoder)
+        var cut = try Self.cut(spec, from: input, videoIndex: videoIndex, audioIndex: audioIndex, transcoder: transcoder)
+        var fragments = Self.split(cut.bytes)?.fragments
+        if fragments == nil, audioIndex != nil, !interrupt.isRaised {
+            // A stretch without audio (see `split`): the video alone.
+            cut = try Self.cut(spec, from: input, videoIndex: videoIndex, audioIndex: nil, transcoder: nil)
+            fragments = Self.split(cut.bytes)?.fragments
+        }
         // An interrupted read ends the cut early; what it made is incomplete.
         guard !interrupt.isRaised else { throw Failure.cannotCut("the file was closed") }
-        let raw = cut.bytes
-        guard let firstFragment = MP4Boxes.children(of: raw).first(where: { $0.type == "moof" }) else {
-            throw Failure.cannotCut("segment \(index) is empty")
-        }
-        let fragments = Self.retimed(Array(raw[firstFragment.offset...]), cut: cut, spec: spec, origin: origin, info: initInfo)
-        let data = Data(fragments)
+        guard let fragments else { throw Failure.cannotCut("segment \(index) is empty") }
+        let data = Data(Self.retimed(fragments, cut: cut, spec: spec, origin: origin, info: initInfo))
         remember(data, at: index)
         return data
     }
@@ -189,8 +199,41 @@ final class SegmentMuxer: @unchecked Sendable {
         var firstAudioPTS: Double?
     }
 
+    /// Separates the muxer's output into the init segment and the fragments. Nil when it wrote no fragments, which is what
+    /// happens when AC-3 or E-AC-3 is copied and the cut holds none of it: the muxer builds the `dac3`/`dec3` box from the
+    /// first audio packet, and without one it writes neither the moov nor the video, and reports no error.
+    private static func split(_ bytes: [UInt8]) -> (initSegment: [UInt8], fragments: [UInt8])? {
+        guard let first = MP4Boxes.children(of: bytes).first(where: { $0.type == "moof" }) else { return nil }
+        return (Array(bytes[..<first.offset]), Array(bytes[first.offset...]))
+    }
+
+    /// A segment that has audio: the one after the audio starts if it has audio from its beginning (so the init segment gets no
+    /// delay in its edit list), otherwise the one the audio starts in. Nil when the track has no packets. Reads the file up to
+    /// the audio's start and at most one segment further.
+    private static func firstSegment(
+        withAudio audioIndex: Int, in segments: [SegmentSpec], videoIndex: Int, of input: UnsafeMutablePointer<AVFormatContext>
+    ) throws -> SegmentSpec? {
+        guard let start = segments.first?.start.seconds, let audioStream = input.pointee.streams[audioIndex], let videoStream = input.pointee.streams[videoIndex],
+              let packet = av_packet_alloc() else { return nil }
+        defer { var owned: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&owned) }
+        let target = Int64(start / av_q2d(videoStream.pointee.time_base))
+        guard av_seek_frame(input, Int32(videoIndex), target, AVSEEK_FLAG_BACKWARD) >= 0 else { throw Failure.cannotCut("seeking failed") }
+        var found: Int?
+        while av_read_frame(input, packet) >= 0 {
+            defer { av_packet_unref(packet) }
+            guard Int(packet.pointee.stream_index) == audioIndex, packet.pointee.pts != Int64.min else { continue }
+            let time = Double(packet.pointee.pts) * av_q2d(audioStream.pointee.time_base)
+            guard time >= start else { continue }
+            guard let index = segments.lastIndex(where: { $0.start.seconds <= time }) else { continue }
+            guard let first = found else { found = index; continue }
+            guard index != first else { continue }
+            return segments[index == first + 1 && time - segments[index].start.seconds < 0.1 ? index : first]
+        }
+        return found.map { segments[$0] }
+    }
+
     /// Seeks to `spec.start` and muxes video and audio up to `spec.end` with a fresh muxer. Returns ftyp, moov and the
-    /// fragments, as the muxer wrote them (timestamps rebased to zero).
+    /// fragments, as the muxer wrote them (timestamps relative to `spec.start`).
     private static func cut(_ spec: SegmentSpec, from input: UnsafeMutablePointer<AVFormatContext>, videoIndex: Int, audioIndex: Int?, transcoder: AudioTranscoder?) throws -> Cut {
         let start = spec.start.seconds
         let end = spec.end?.seconds
@@ -263,12 +306,20 @@ final class SegmentMuxer: @unchecked Sendable {
         var firstAudio: Double?
         var videoDone = false, audioDone = audioIndex == nil
         let noPTS = Int64.min
+        // Every cut is written as if it started at zero. The muxer turns a later start into an empty edit, and an init segment
+        // with one of those would delay the whole film.
+        func rebase(_ packet: UnsafeMutablePointer<AVPacket>, in timeBase: AVRational) {
+            let offset = Int64((start / av_q2d(timeBase)).rounded())
+            packet.pointee.pts -= offset
+            if packet.pointee.dts != noPTS { packet.pointee.dts -= offset }
+        }
         // Writes one AAC packet from the converter, which stamps its packets in 1/sampleRate on the file's own timeline.
         func writeConverted(_ encoded: UnsafeMutablePointer<AVPacket>) throws {
             guard let audioIndex, let mapped = outputIndex[audioIndex], let transcoder else { return }
             if firstAudio == nil { firstAudio = Double(encoded.pointee.pts) / Double(transcoder.format.sampleRate) }
             encoded.pointee.stream_index = mapped
             let timeBase = AVRational(num: 1, den: Int32(transcoder.format.sampleRate))
+            rebase(encoded, in: timeBase)
             av_packet_rescale_ts(encoded, timeBase, output.pointee.streams[Int(mapped)]!.pointee.time_base)
             let code = av_interleaved_write_frame(output, encoded)
             guard code >= 0 else { throw Failure.cannotCut(message(code)) }
@@ -299,6 +350,7 @@ final class SegmentMuxer: @unchecked Sendable {
             }
             guard firstVideo != nil else { continue }  // audio ahead of the first video keyframe
             packet.pointee.stream_index = mapped
+            rebase(packet, in: stream.pointee.time_base)
             av_packet_rescale_ts(packet, stream.pointee.time_base, output.pointee.streams[Int(mapped)]!.pointee.time_base)
             code = av_interleaved_write_frame(output, packet)
             guard code >= 0 else { throw Failure.cannotCut(message(code)) }

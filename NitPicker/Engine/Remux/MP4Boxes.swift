@@ -117,6 +117,18 @@ enum MP4Boxes {
         return tracks.isEmpty ? nil : InitInfo(movieTimescale: movieTimescale, tracks: tracks)
     }
 
+    /// Blanks the edit list of every track after the first (the audio) that starts with an empty edit, by renaming its `edts`
+    /// box to `free`. AVPlayer takes such a delay off the length of the HLS timeline, so a film whose sound starts late would end
+    /// early; the fragments' timestamps place the audio without it.
+    static func removeAudioDelay(_ bytes: inout [UInt8]) {
+        guard let moov = children(of: bytes).first(where: { $0.type == "moov" }) else { return }
+        for trak in children(of: bytes, from: moov.payload, to: moov.end).filter({ $0.type == "trak" }).dropFirst() {
+            guard let edts = child("edts", of: trak, in: bytes), let elst = child("elst", of: edts, in: bytes), u32(bytes, elst.payload + 4) > 0 else { continue }
+            let isEmpty = bytes[elst.payload] == 1 ? s64(bytes, elst.payload + 16) < 0 : s32(bytes, elst.payload + 12) < 0
+            if isEmpty { bytes.replaceSubrange(edts.offset + 4..<edts.offset + 8, with: Array("free".utf8)) }
+        }
+    }
+
     // MARK: Fragment rewriting
 
     struct FragmentTiming: Equatable {
@@ -127,19 +139,23 @@ enum MP4Boxes {
         var firstCompositionOffset: Int
     }
 
-    /// The first fragment's timing for each track.
+    /// The timing of each track's first fragment. Usually that is the first fragment for all of them, but audio that starts
+    /// partway through a segment first appears in a later one.
     static func firstFragmentTiming(_ bytes: [UInt8], trackIDs: [Int]) -> [FragmentTiming] {
-        guard let moof = children(of: bytes).first(where: { $0.type == "moof" }) else { return [] }
         var result: [FragmentTiming] = []
-        for traf in children(of: bytes, from: moof.payload, to: moof.end) where traf.type == "traf" {
-            guard let tfhd = child("tfhd", of: traf, in: bytes), let tfdt = child("tfdt", of: traf, in: bytes),
-                  let track = trackIDs.firstIndex(of: u32(bytes, tfhd.payload + 4)) else { continue }
-            let trun = child("trun", of: traf, in: bytes)
-            result.append(FragmentTiming(
-                track: track,
-                baseDecodeTime: baseDecodeTime(bytes, tfdt),
-                firstCompositionOffset: trun.map { firstCompositionOffset(bytes, $0) } ?? 0
-            ))
+        for moof in children(of: bytes) where moof.type == "moof" {
+            for traf in children(of: bytes, from: moof.payload, to: moof.end) where traf.type == "traf" {
+                guard let tfhd = child("tfhd", of: traf, in: bytes), let tfdt = child("tfdt", of: traf, in: bytes),
+                      let track = trackIDs.firstIndex(of: u32(bytes, tfhd.payload + 4)), !result.contains(where: { $0.track == track })
+                else { continue }
+                let trun = child("trun", of: traf, in: bytes)
+                result.append(FragmentTiming(
+                    track: track,
+                    baseDecodeTime: baseDecodeTime(bytes, tfdt),
+                    firstCompositionOffset: trun.map { firstCompositionOffset(bytes, $0) } ?? 0
+                ))
+            }
+            if result.count == trackIDs.count { break }
         }
         return result
     }

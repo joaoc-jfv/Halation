@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import OSLog
 
 /// Plays MKV (and other containers AVPlayer can't open) by copying their packets into fragmented MP4 on the fly and
 /// handing AVPlayer an HLS stream from a loopback server. Playback itself is the existing `AVFoundationEngine`, so HDR,
@@ -10,6 +11,7 @@ final class RemuxEngine: PlaybackEngine {
     private let continuation: AsyncStream<PlaybackEvent>.Continuation
     private let inner = AVFoundationEngine()
     private var session: RemuxSession?
+    private static let log = Logger(subsystem: "com.joaocadide.nitpicker", category: "remux")
     private var forwarding: Task<Void, Never>?
 
     private var url: URL?
@@ -59,6 +61,11 @@ final class RemuxEngine: PlaybackEngine {
         } catch {
             // A codec this engine can't copy or convert is libmpv's job; say nothing and let the model hand the file over.
             if (error as? RemuxSession.Failure)?.retryWithCompatibilityEngine == true { throw PlaybackError.needsCompatibilityMode }
+            // The same goes for a readable file whose packets the mp4 muxer won't take.
+            if case .cannotCut(let reason)? = error as? SegmentMuxer.Failure {
+                Self.log.error("can't remux, using the compatibility engine: \(reason, privacy: .public)")
+                throw PlaybackError.needsCompatibilityMode
+            }
             let failure = PlaybackError.loadFailed(error.localizedDescription)
             continuation.yield(.stateChanged(.failed(failure)))
             throw failure
