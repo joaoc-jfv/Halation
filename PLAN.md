@@ -1,6 +1,6 @@
-# Nit Picker — Project Plan
+# Halation — Project Plan
 
-> **Nit Picker**: a nit is the unit of display brightness, and a nit-picker is someone who fusses over small details. Renamed from the working title "Halation" (the soft glow around bright highlights on film) in October 2026.
+> **Halation**: the soft glow around bright highlights on film. It was the working title, the app was called "Nit Picker" from October to December 2026 (releases 0.1.0 and 0.1.1), and it went back to Halation in 0.2.0. The bundle ID changed with it, so settings from Nit Picker don't carry over by themselves.
 > A free macOS video player built for HDR highlights, spatial audio, and a Liquid Glass interface.
 
 This document is the full build plan. It is written so that an engineer (or another model) can implement it phase by phase without needing the conversation that produced it. **Status:** every milestone in §7 is built: phase 1 (1.1–1.10), phase 2 (2.1–2.4), phase 3 (3.1–3.3) and phase 4 (4.1–4.5). What is left is in §0 ("What is left"): things only the owner can do (signing, accounts, keys), things nobody could check without a person or a real file, and a few small ideas. MP4, MOV and M4V play through AVFoundation; MKV and WebM are remuxed on the fly into HLS for AVFoundation; everything else plays in libmpv ("compatibility mode").
@@ -32,8 +32,8 @@ This document is the full build plan. It is written so that an engineer (or anot
 
 ### To start a session
 1. Read `CLAUDE.md`, this section, §7 Phase 2, and `Spikes/MKVRemux/README.md`.
-2. `xcodegen generate && xcodebuild -scheme NitPicker -destination 'platform=macOS' test`. The first build downloads the FFmpeg binaries (~100 MB).
-3. `TestMedia/` (gitignored, never commit) holds one real file for manual checks: a 3840×1920 HEVC Dolby Vision profile 8.1 MKV, 55 minutes, 10.6 GB, two E-AC-3 5.1 JOC audio tracks (Italian first and default, then English), and 46 SRT subtitle tracks (including Forced and SDH). Open it with `open -a <built NitPicker.app> <file>`.
+2. `xcodegen generate && xcodebuild -scheme Halation -destination 'platform=macOS' test`. The first build downloads the FFmpeg binaries (~100 MB).
+3. `TestMedia/` (gitignored, never commit) holds one real file for manual checks: a 3840×1920 HEVC Dolby Vision profile 8.1 MKV, 55 minutes, 10.6 GB, two E-AC-3 5.1 JOC audio tracks (Italian first and default, then English), and 46 SRT subtitle tracks (including Forced and SDH). Open it with `open -a <built Halation.app> <file>`.
 
 ### What is left
 **Needs the owner (accounts, keys, a decision):**
@@ -56,15 +56,15 @@ This document is the full build plan. It is written so that an engineer (or anot
 ### Known gaps and things not verified
 - **Not verified by eye or ear (needs a person):** Dolby Vision actually switching the display into DV mode; how the JOC track sounds on AirPods; HDR brightness on screen. The data path (tags, sample entries, flags, pixel format) is verified.
 - Not verified by ear: that switching audio sounds right on AirPods (the owner reports Spatial Audio works). Not measured: how long the one-pass subtitle scan takes on a cold disk for the 10.6 GB file (subtitles were showing within seconds in the real app), and ASS styling beyond plain text (phase 3). Bitmap subtitles (PGS, VobSub) aren't read.
-- `NitPicker.app` is signed ad hoc, so Hardened Runtime is off; real signing, notarization and Sparkle are phase 4.
+- `Halation.app` is signed ad hoc, so Hardened Runtime is off; real signing, notarization and Sparkle are phase 4.
 
 ### Decisions that belong to the owner
-- **License for Nit Picker: decided, MIT** (§9 item 7). Public repo, free for now; premium features may come later as a closed module (open core), which MIT allows because the owner holds the copyright. Don't copy GPL code (IINA, mpv) into the app, and stay on MPVKit's LGPL variant. Still open: the name check (§9 item 6).
+- **License for Halation: decided, MIT** (§9 item 7). Public repo, free for now; premium features may come later as a closed module (open core), which MIT allows because the owner holds the copyright. Don't copy GPL code (IINA, mpv) into the app, and stay on MPVKit's LGPL variant. Still open: the name check (§9 item 6).
 - "Dolby Vision" is used as the descriptive name (decided in 1.9, one place: `HDRFormat.badge`). "Dolby Atmos" is never shown; a test checks it.
 - FFmpeg and libmpv come from MPVKit's release assets, whose README says it is lightly maintained. `Packages/FFmpegKit` now depends on the `MPVKit` package (LGPL variant, release 1.1.0-n9.0.2, pinned by its commit hash because a tag can move) and links its static libraries explicitly. AetherEngine (a library that already does this whole job) is the fallback or reference.
 
 ### Gotchas learned the hard way
-- **`project.yml` is the source of truth** for the Xcode project, the Info.plist and the **entitlements**. XcodeGen rewrites `NitPicker.entitlements` from `entitlements.properties`; for milestones 1.1–1.5 it was regenerated empty and the app ran unsandboxed. Run `xcodegen generate` after adding or removing files.
+- **`project.yml` is the source of truth** for the Xcode project, the Info.plist and the **entitlements**. XcodeGen rewrites `Halation.entitlements` from `entitlements.properties`; for milestones 1.1–1.5 it was regenerated empty and the app ran unsandboxed. Run `xcodegen generate` after adding or removing files.
 - **Closures the system calls on its own queue** (MediaPlayer artwork and remote commands) must be created in a `nonisolated` function, or Swift 6 traps at run time. Fake services in tests can't catch this; launch the real app.
 - Sandbox: both `network.server` and `network.client` are needed for the loopback server (verified). The sandbox is enforced for network here.
 - AVFoundation can't describe HLS tracks (see 2.2 notes); `AVAssetResourceLoader` can't feed HLS media.
@@ -74,7 +74,7 @@ This document is the full build plan. It is written so that an engineer (or anot
 - **macOS 27 transcribes the sound into captions by itself** and AVPlayer selects them unless told not to, whatever the app's subtitle choice says (the option has the characteristic `public.machine-generated`; the SDK has no constant). `AVFoundationEngine` keeps them out of `subtitleTracks` and holds the selection to `showsGeneratedCaptions` (off by default; Audio & Subtitles panel and Subtitles menu; shown only while no subtitle is). For a remuxed file the system doesn't know the language and transcribes French as English, so they are offered only when the option's language matches the track's. Not available on libmpv or macOS 26.
 - Linking FFmpeg statically needs its dependencies (gmp, gnutls, nettle, hogweed, dav1d, uavs3d, lcms2) linked explicitly in `Packages/FFmpegKit/Package.swift`.
 - Swift Testing runs tests in parallel; tests that touch `UserDefaults` use throwaway suites (`TestPreferences`, `PlayerServices.testing`). `FakeEngine` (tests) scripts a `PlaybackEngine`.
-- **Checking the real app**: `open -a <app> <file>`, then System Events scripting (`osascript`) for keys, menus and window geometry, `screencapture -R x,y,w,h` of the window, and `CGEvent` for real clicks (a tiny Swift tool; `System Events` clicks don't register as double-clicks). It only works while the Mac is unlocked. A stale "Nit Picker quit unexpectedly" dialog after a crashing test run is harmless; check `~/Library/Logs/DiagnosticReports/NitPicker*.ips` for real crashes.
+- **Checking the real app**: `open -a <app> <file>`, then System Events scripting (`osascript`) for keys, menus and window geometry, `screencapture -R x,y,w,h` of the window, and `CGEvent` for real clicks (a tiny Swift tool; `System Events` clicks don't register as double-clicks). It only works while the Mac is unlocked. A stale "Halation quit unexpectedly" dialog after a crashing test run is harmless; check `~/Library/Logs/DiagnosticReports/Halation*.ips` for real crashes.
 - **mpv measures its output size once** (when the video output starts) and only measures again when the output restarts (see 3.3 notes): a black window, or a picture in a corner, with playback running. It only showed in the real app: after any change near the mpv view or the window sizing, launch the app with `forceCompatibilityEngine`, open a large file (the window resizes) and then a second file.
 - Generated test media: `TestVideo.make` (AVAssetWriter) plus `MKVFixture` (FFmpeg remux into Matroska with chapters, subtitles, a Dolby Vision record) mean no media is committed.
 
@@ -191,9 +191,9 @@ Supporting types: `PlaybackState` (idle/loading/ready/playing/paused/ended/faile
 
 - **Language/UI:** Swift 6 (strict concurrency on), SwiftUI app lifecycle, AppKit bridging where needed (`NSViewRepresentable` for the video surface, `NSWindow` tweaks).
 - **Deployment target:** macOS 26.0 (Liquid Glass APIs). Dev machine runs macOS 27 / Xcode 27.
-- **Bundle ID:** `com.joaocadide.nitpicker` (adjust if needed).
-- **Project generation:** [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`). Commit `project.yml`; gitignore the generated `NitPicker.xcodeproj`. This keeps the project file reviewable and lets a model regenerate it without using the Xcode GUI.
-- **Targets:** `NitPicker` (app), `NitPickerTests` (unit tests, Swift Testing), and later `NitPickerUITests` if needed.
+- **Bundle ID:** `com.joaocadide.halation` (adjust if needed).
+- **Project generation:** [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`). Commit `project.yml`; gitignore the generated `Halation.xcodeproj`. This keeps the project file reviewable and lets a model regenerate it without using the Xcode GUI.
+- **Targets:** `Halation` (app), `HalationTests` (unit tests, Swift Testing), and later `HalationUITests` if needed.
 - **Dependencies:**
   - Phase 1: none (Apple frameworks only: AVFoundation, AVKit, CoreMedia, MediaPlayer, SwiftUI, AppKit).
   - Phase 2+: FFmpeg libraries (libavformat/libavcodec/libavutil) and later libmpv + libass. Preferred source: **MPVKit** (Swift package shipping libmpv, FFmpeg, and libass as xcframeworks). Pick its **LGPL** variant unless we decide to open-source under GPL. *Verify the current package name, maintenance status, and license variants before adding it.*
@@ -203,14 +203,14 @@ Supporting types: `PlaybackState` (idle/loading/ready/playing/paused/ended/faile
 ### Folder layout
 
 ```
-NitPicker/
+Halation/
 ├── PLAN.md
 ├── CLAUDE.md
 ├── README.md
 ├── project.yml
 ├── .gitignore
-├── NitPicker/
-│   ├── App/            NitPickerApp.swift, AppDelegate.swift, AppCommands.swift
+├── Halation/
+│   ├── App/            HalationApp.swift, AppDelegate.swift, AppCommands.swift
 │   ├── Engine/
 │   │   ├── PlaybackEngine.swift, PlaybackTypes.swift, EngineRouter.swift
 │   │   ├── AVFoundation/   AVFoundationEngine.swift, AVTrackMapping.swift, PlayerLayerView.swift, PiPController.swift
@@ -226,8 +226,8 @@ NitPicker/
 │   │   ├── HUD/        InfoHUD.swift, FormatBadges.swift (the Spatial Audio tag), OSDToast.swift
 │   │   └── Welcome/    WelcomeView.swift (drop zone + recents)
 │   ├── Services/       NowPlayingService.swift, ResumeStore.swift, RecentFiles.swift, ThumbnailCache.swift, SleepPrevention.swift, PlayerServices.swift, Preferences.swift, FolderAccess.swift
-│   └── Resources/      Assets.xcassets, Info.plist, NitPicker.entitlements
-└── NitPickerTests/
+│   └── Resources/      Assets.xcassets, Info.plist, Halation.entitlements
+└── HalationTests/
 ```
 
 ---
@@ -388,7 +388,7 @@ Each milestone ends with a working, runnable app. Commit at the end of each mile
 - **Audio switching.** `RemuxEngine` lists every copyable audio track. Choosing one starts a new `RemuxSession` for that stream (reusing the probe), reloads the inner engine at the current time and resumes if it was playing (a brief gap; the engine remembers whether play was last requested and sets that state explicitly after the reload, because a new item inherits the player's rate). Several quick picks collapse into the last one; a failed switch keeps the old track. The playing track's Spatial flag comes from its init segment; the other E-AC-3 tracks are checked in the background by opening a throwaway muxer (`RemuxSession.detectSpatial`) and the list updates when it answers. HLS alternate renditions were not tried.
 - **Subtitles.** `MKVSubtitleReader` makes one pass over the file after playback starts and collects every text track at once (SubRip, ASS/SSA, WebVTT; ASS text is the part after the eighth comma, `\N` becomes a newline, vector drawings are dropped, overrides are stripped by `SubtitleMarkup`). Results arrive about once a second into a `SubtitleCueStore`. They are *not* routed through `SubtitleTrackStore`: the tracks are the engine's `subtitleTracks` (so forced/default flags, `TrackSelectionPolicy`, the remembered language, the S key and the menus work unchanged) and the new protocol method `PlaybackEngine.subtitleCues(for:)` hands the cues to `PlayerModel.activeSubtitleCues()`. `drawsSubtitles` decides whether the overlay and the delay controls apply, so Z/X delay works on MKV subtitles too. AVFoundation tracks keep rendering natively.
 - **Thumbnails.** `SegmentMuxer.stillClip(at:)` cuts the keyframe at or before the time (0.6 s, video only, not cached) into a standalone MP4; `RemuxEngine.thumbnail` writes it to a temp file and uses `AVAssetImageGenerator` on it. The muxer keeps the keyframe's place in the file as an empty edit, so the image is requested at the keyframe's own time, not at zero. This also gives MKV welcome posters and Now Playing artwork.
-- **HDR check of the remux path.** The display's EDR headroom rises from 1.2 to ~15 while the real file plays, and a dark shot cut from it renders at the same mean luma in QuickTime Player (29.0, plain MP4 from the spike tool), Nit Picker playing that MP4 (28.9) and Nit Picker playing the MKV (27.3), so the remux path looks like QuickTime's. The owner also confirmed by eye that HDR and Spatial Audio work. (`screencapture` tone-maps HDR, so those numbers show equivalence, not absolute brightness.)
+- **HDR check of the remux path.** The display's EDR headroom rises from 1.2 to ~15 while the real file plays, and a dark shot cut from it renders at the same mean luma in QuickTime Player (29.0, plain MP4 from the spike tool), Halation playing that MP4 (28.9) and Halation playing the MKV (27.3), so the remux path looks like QuickTime's. The owner also confirmed by eye that HDR and Spatial Audio work. (`screencapture` tone-maps HDR, so those numbers show equivalence, not absolute brightness.)
 - Test gotcha: `PlayerModel.seek` sets `currentTime` at once, so a test that waits on `model.currentTime` doesn't wait for the engine; use `model.livePlaybackTime()`.
 - The track panel's subtitle list now scrolls (max 320 pt), because a file can carry dozens of tracks.
 2.4 notes (done):
@@ -412,7 +412,7 @@ Each milestone ends with a working, runnable app. Commit at the end of each mile
 - **Audio, decided not to do:** mpv 0.41's `avfoundation` audio output (AVSampleBufferAudioRenderer) exists in this build, but libmpv never sets `allowedAudioSpatializationFormats` (the string isn't in the binary), so switching to it would not give system spatialization; hooking the renderer's creation through the Objective-C runtime would, but it can't be verified without ears and could disturb A/V sync for every file. mpv tracks therefore stay `isSpatial == false` and play through `coreaudio`, with no Spatial Audio badge. Picture in Picture stays unavailable on mpv (the button is hidden).
 3.3 notes (done; the first time the mpv engine was driven in the real app with a window that changes size, and with the real 4K file):
 - **Bugs only the real app showed.** (1) A black window with playback running. It appeared when 3.2 added a SwiftUI subtitle overlay above the mpv view, and went away when the overlay was taken out, so the subtitle lift is now computed from the window size (`PlayerModel.nativeSubtitleLift`, fed by `onGeometryChange` on the window view) and no view is added. The cause that was later *demonstrated* is the next one, so the overlay may have only changed the timing; the overlay was not tried again. (2) mpv measures its output size once, when the video output starts. If the window grows to fit the video after the file opens, the swapchain grows but the picture stays laid out for the old size (a quarter-size picture in a corner, found on the 4K file; the 320×240 clip never showed it because the window didn't change size). If the output starts before the view has its size, mpv measures **1×1** and the picture is black (found by opening a second file in the same app, where `osd-dimensions` read 1×1). The only thing that makes mpv measure again is restarting the output (`vid no` then `vid <id>`; keepaspect, aspect override, `video-reconfig`, `window-scale` and `geometry` don't). `MPVEngine` compares mpv's `osd-dimensions` with the layer's drawable size 300 ms after the drawable size settles, after the file loads and after a seek, and restarts the output when they differ (at most three times in a row); the layer keeps showing the last frame in between. A test resizes the view after loading and waits for mpv's `osd-dimensions` to follow.
-- **Checking mpv on any file.** Video ▸ Compatibility Engine reopens the open file on libmpv at the same position (and back); `defaults write com.joaocadide.nitpicker forceCompatibilityEngine -bool YES` plays everything on libmpv (`Preferences.forcesCompatibilityEngine`). The info panel says "Original channels" instead of "Spatial Audio" for the output on mpv and leaves out the Spatial Audio track row, because mpv does neither.
+- **Checking mpv on any file.** Video ▸ Compatibility Engine reopens the open file on libmpv at the same position (and back); `defaults write com.joaocadide.halation forceCompatibilityEngine -bool YES` plays everything on libmpv (`Preferences.forcesCompatibilityEngine`). The info panel says "Original channels" instead of "Spatial Audio" for the output on mpv and leaves out the Spatial Audio track row, because mpv does neither.
 - **Measured on the real 4K Dolby Vision 8.1 file on mpv** (a Debug build, so not comparable with the 8–10% of the Release remux path): 15–17% of a core and 160–225 MB resident, hardware decoding, HDR10 shown ("4K · HDR10"), the info panel shows the Dolby Vision note, seeking by key works, and the picture fills the window after the window is resized.
 - **Real-app checks done** with generated files in `TestMedia/` (`legacy-mpeg4.mkv`, `ass-h264.mkv`; both gitignored): the video shows, an embedded ASS cue is drawn by libass (it sits behind the control bar while the controls show, as expected for ASS), resume offers appear.
 - **Not possible here:** this FFmpeg build has no VP9, DTS or PGS encoder and there is no AVI muxer, and `TestMedia/` has no such file, so those formats were not played; the mpv path for them is libavcodec's decoders, which MPVKit builds.
@@ -461,13 +461,13 @@ Each milestone ends with a working, runnable app. Commit at the end of each mile
 - `VideoAdjustments` (-100...100, mpv's scale) are the engine's `supportsVideoAdjustments` / `setVideoAdjustments`; only `MPVEngine` says yes, because the AVFoundation path would need a video composition or Core Image, which breaks HDR and Dolby Vision (CLAUDE.md). The control bar shows a Picture button and a panel (three sliders, Reset) only when the open file plays on mpv; Video ▸ Picture Adjustments… opens the panel or, on another engine, says it needs the Compatibility Engine (which Video ▸ Compatibility Engine switches to at the same position). Values belong to the open file: they reset when another file opens, and carry over when the engine is switched.
 - **Verified in the real app** by setting the sliders through the accessibility API and capturing the window: saturation −100 gives a grey picture, brightness 70 a much brighter one, and the paused frame updates at once. A unit test can't see it, because `screenshot-raw` in this build doesn't include the equaliser (its pixels didn't change with any of brightness, contrast, saturation or gamma); the tests check mpv's own state (values accepted, kept, clamped, applied before loading).
 4.4 notes (done; checked in the real app on the 4K Dolby Vision file):
-- File ▸ Save Screenshot (⌘⇧S) asks the engine for the frame on screen (`PlaybackEngine.captureFrame` → `CapturedFrame`) and saves it to **Pictures ▸ Nit Picker** as `<title> <time>.<ext>` without a save panel (new entitlement `com.apple.security.assets.pictures.read-write`; the real Pictures folder comes from the passwd entry, because `FileManager` answers with the container's copy). A name that is taken gets a number. File ▸ Show Last Screenshot in Finder reveals it.
+- File ▸ Save Screenshot (⌘⇧S) asks the engine for the frame on screen (`PlaybackEngine.captureFrame` → `CapturedFrame`) and saves it to **Pictures ▸ Halation** as `<title> <time>.<ext>` without a save panel (new entitlement `com.apple.security.assets.pictures.read-write`; the real Pictures folder comes from the passwd entry, because `FileManager` answers with the container's copy). A name that is taken gets a number. File ▸ Show Last Screenshot in Finder reveals it.
 - **AVFoundation** (and the remux engine through it): an `AVPlayerItemVideoOutput` is attached only for the moment of the capture (a player that is paused needs the same moment shown again, by a zero-tolerance seek, before a new output gets a frame). A buffer tagged PQ or HLG stays a pixel buffer and is written as **10-bit HEIC** in the matching BT.2100 colour space with Core Image (`heif10Representation`); anything else becomes a PNG. Core Image is used for stills only, never in the playback path. On the real 4K Dolby Vision 8.1 file the HEIC came out 3840×1920, 10 bits, profile "Rec. ITU-R BT.2100 PQ".
 - **mpv**: `screenshot-raw` (this FFmpeg has no image encoders) gives the frame as mpv shows it, tone-mapped for HDR, saved as PNG. Taken off the main actor.
 - Not verified: how the HEIC looks in Photos on an HDR display (a person must look); HLG files (the transfer is read from the buffer's tags, only PQ was exercised); Dolby Vision profile 5, whose buffers may not be plain PQ.
 4.5 notes (done as far as this Mac allows):
-- `scripts/make-dmg.sh` runs `xcodegen`, builds the Release app into `build/DerivedData`, verifies its signature, makes `build/NitPicker-<version>.dmg` (the app and an Applications link, compressed) and, with `--identity "Developer ID Application: …" --team ID` signs with a timestamp and the hardened runtime, and with `--notary-profile name` submits to Apple, waits, staples and checks with `spctl`. Run without options it signs as Xcode would here (ad hoc, hardened runtime flag set), which is for trying, not for sharing.
-- **GitHub releases.** The README's download link is `releases/latest/download/NitPicker.dmg`, so each release needs an asset with exactly that name: `cp build/NitPicker-<version>.dmg build/NitPicker.dmg && gh release create v<version> build/NitPicker.dmg --title "Nit Picker <version>" --notes-file …`. v0.1.0 and v0.1.1 were published this way with the un-notarized image from this script, and its notes and the README explain "Open Anyway", since Gatekeeper blocks an un-notarized download. A notarized image removes that step; then drop the paragraph about it.
+- `scripts/make-dmg.sh` runs `xcodegen`, builds the Release app into `build/DerivedData`, verifies its signature, makes `build/Halation-<version>.dmg` (the app and an Applications link, compressed) and, with `--identity "Developer ID Application: …" --team ID` signs with a timestamp and the hardened runtime, and with `--notary-profile name` submits to Apple, waits, staples and checks with `spctl`. Run without options it signs as Xcode would here (ad hoc, hardened runtime flag set), which is for trying, not for sharing.
+- **GitHub releases.** The README's download link is `releases/latest/download/Halation.dmg`, so each release needs an asset with exactly that name: `cp build/Halation-<version>.dmg build/Halation.dmg && gh release create v<version> build/Halation.dmg --title "Halation <version>" --notes-file …`. v0.1.0, v0.1.1 (as `NitPicker.dmg`) and v0.2.0 were published this way with the un-notarized image from this script, and its notes and the README explain "Open Anyway", since Gatekeeper blocks an un-notarized download. A notarized image removes that step; then drop the paragraph about it.
 - **Run here:** the unsigned path end to end. The Release app builds, `codesign --verify --deep --strict` passes, the image mounts, holds a universal (arm64 + x86_64) 94 MB app, and the Release build launches and plays the real 4K file. **Not run:** the Developer ID signing and the notarization (no such identity or profile here), so the first real release should be done by hand once with the script's output watched; embedded frameworks (MPVKit's `Lib*` frameworks are copied into the app) must all be signed with the same identity, which Xcode does when it embeds them.
 - With `--notary-profile`, the app itself is notarized and stapled before it goes into the image (then the image is), so a copy dragged out of the image passes Gatekeeper offline too. Not run here either (no profile).
 - Not built, because each needs something only the owner can create: subtitle downloads (OpenSubtitles API: an API key and consent screens), Sparkle updates (an EdDSA key and a place to host the appcast), the website.
@@ -512,10 +512,10 @@ Review notes (October 2026, a security and bug pass over the whole app; the find
 1. **MKV → HLS remuxing (phase 2)**: the spike is done and the approach is confirmed for HEVC + Dolby Vision + E-AC-3 JOC (`Spikes/MKVRemux/README.md`). Sandbox behaviour of the loopback server is settled (2.1). Still open: Dolby Vision on a DV display, subtitles and audio fallbacks, files without Cues.
 2. **E-AC-3 JOC detection API:** no media characteristic exists, so the `dec3` parser (milestone 1.5) is the approach. Confirm it against a real JOC file and see which of the sample description atom or the magic cookie CoreMedia fills.
 3. **Audio fallback codec inside fMP4 HLS** for TrueHD/DTS: test which multichannel formats AVPlayer accepts.
-4. **MPVKit** packaging and licensing: an LGPL build exists (the plain `MPVKit` product, FFmpeg n9, static) and it released recently, but its README disclaims regular maintenance and points to AetherEngine for production. **Static LGPL linking** also means users must be able to relink the app with another FFmpeg, which is simplest if Nit Picker is open source (see 7).
+4. **MPVKit** packaging and licensing: an LGPL build exists (the plain `MPVKit` product, FFmpeg n9, static) and it released recently, but its README disclaims regular maintenance and points to AetherEngine for production. **Static LGPL linking** also means users must be able to relink the app with another FFmpeg, which is simplest if Halation is open source (see 7).
 5. **"Dolby Vision" naming in the UI:** same trademark concern as Atmos. **Decided in 1.9: keep "Dolby Vision"**, as a descriptive name of the format (the info panel adds the profile, e.g. "Dolby Vision 8.1"). It is written once, in `HDRFormat.badge`, so switching to a neutral label such as "DV" is a one-line change. "Dolby Atmos" stays out of all user-facing text (a test checks the badges and info panel).
-6. **Name check:** "Nit Picker" is a common English phrase, so search the App Store, GitHub and trademark registers for clashes before shipping a release. The repo is already public under this name.
-7. **License for Nit Picker itself:** **decided, MIT**, with the LGPL dependencies listed in `THIRD-PARTY-NOTICES.md` (the source is public, so the relinking duty is met). GPLv3 was rejected because it would block a future closed premium tier. Consequence: no copying of GPL code from IINA or mpv; reading it for ideas is fine.
+6. **Name check:** partly done (December 2026). The App Store has "Halation: film look creator" and "Halation Studio", both photo and video effects apps, so the plain name may be taken there and a subtitle such as "HDR video player" helps. No player of that name turned up. Trademark registers have not been searched.
+7. **License for Halation itself:** **decided, MIT**, with the LGPL dependencies listed in `THIRD-PARTY-NOTICES.md` (the source is public, so the relinking duty is met). GPLv3 was rejected because it would block a future closed premium tier. Consequence: no copying of GPL code from IINA or mpv; reading it for ideas is fine.
 
 ---
 
@@ -530,6 +530,6 @@ Review notes (October 2026, a security and bug pass over the whole app; the find
 - Build and test from the command line:
   ```bash
   xcodegen generate
-  xcodebuild -scheme NitPicker -destination 'platform=macOS' build
-  xcodebuild -scheme NitPicker -destination 'platform=macOS' test
+  xcodebuild -scheme Halation -destination 'platform=macOS' build
+  xcodebuild -scheme Halation -destination 'platform=macOS' test
   ```
