@@ -63,12 +63,12 @@ enum HLSPlaylists {
             range = "PQ"
             if let dolby = MP4Boxes.dolbyVision(initSegment) {
                 let name = String(format: "dvh1.%02d.%02d", dolby.profile, dolby.level)
-                // Profiles 8.x have an HDR base layer, so they are signalled on top of it; others stand alone.
+                // Profiles 8.x have an HDR base layer, so they are signalled on top of it, and 5 stands alone. Any other, such as a
+                // Blu-ray's 7, is one AVPlayer refuses by name, and is played as its base layer.
                 if let suffix = ["1": "db1p", "2": "db2g", "4": "db4h"]["\(dolby.compatibilityID)"], dolby.profile == 8 {
                     supplemental = "\(name)/\(suffix)"
-                } else {
+                } else if dolby.profile == 5 {
                     videoCodec = name
-                    if dolby.profile == 5 { range = "PQ" }
                 }
             }
         case .sdr: break

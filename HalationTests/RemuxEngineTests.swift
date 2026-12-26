@@ -56,6 +56,18 @@ private struct Clip {
         }
     }
 
+    /// The system has no decoder for a Blu-ray's profile 7, and looks for one if the record is there.
+    @Test(arguments: [(8, 1, true), (7, 6, false)]) func keepsOnlyADolbyVisionRecordTheSystemCanUse(profile: Int, compatibilityID: Int, isKept: Bool) async throws {
+        let clip = try await Clip(seconds: 6, flavor: .hdr10HEVC, options: .init(dolbyVision: (profile: UInt8(profile), compatibilityID: UInt8(compatibilityID))))
+        defer { clip.cleanUp() }
+        let probe = try await MKVProbe.probe(url: clip.mkv)
+        #expect(probe.video[0].hdr == .dolbyVision(profile: profile, compatibilityID: compatibilityID))
+        let segments = SegmentPlanner.plan(keyframes: probe.keyframes, duration: probe.duration)
+        let muxer = try await SegmentMuxer.open(path: clip.mkv.path, video: probe.video[0], audio: probe.audio.first, segments: segments)
+        defer { muxer.close() }
+        #expect((MP4Boxes.dolbyVision(muxer.initSegment) != nil) == isKept)
+    }
+
     @Test func cutsSegmentsThatHaveNoAudio() async throws {
         // The sound starts at 5 s and has a gap from 8 to 12: segments 0 and 2 have none, segment 1 starts without it.
         let clip = try await Clip(seconds: 16, audio: [], options: .init(eac3Audio: [5..<8, 12..<16]))
@@ -265,6 +277,18 @@ private struct Clip {
         await waitUntil("media info", timeout: .seconds(15)) { model.mediaInfo != nil }
         #expect(model.mediaInfo?.hdr == .dolbyVision(profile: 8, compatibilityID: 1))
         #expect(model.mediaInfo?.hdr.detailName == "Dolby Vision 8.1")
+    }
+
+    /// A Blu-ray's Dolby Vision, which AVPlayer can't show and refuses by name. Its base layer is HDR10.
+    @Test func playsDolbyVisionProfile7AsItsBaseLayer() async throws {
+        let clip = try await Clip(seconds: 6, flavor: .hdr10HEVC, audio: ["eng"], options: .init(dolbyVision: (profile: 7, compatibilityID: 6)))
+        defer { clip.cleanUp() }
+        let model = player()
+        defer { model.close() }
+        model.open(clip.mkv)
+        await waitUntil("playback", timeout: .seconds(15)) { model.state == .playing || model.errorMessage != nil }
+        #expect(model.state == .playing && model.errorMessage == nil)
+        #expect(!model.isCompatibilityEngine)
     }
 
     @Test func playsAFileWithoutAudio() async throws {

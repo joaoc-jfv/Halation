@@ -289,6 +289,10 @@ final class SegmentMuxer: @unchecked Sendable {
             guard code >= 0 else { throw Failure.cannotCut(message(code)) }
             let parameters = out.pointee.codecpar!
             parameters.pointee.codec_tag = parameters.pointee.codec_id == AV_CODEC_ID_HEVC ? fourCC("hvc1") : 0
+            if index == videoIndex, case .dolbyVision(let profile?, _) = MKVProbe.hdrFormat(of: parameters.pointee), ![5, 8].contains(profile) {
+                // With its record the system looks for a decoder it doesn't have; without, it decodes the HDR10 base layer.
+                av_packet_side_data_remove(parameters.pointee.coded_side_data, &parameters.pointee.nb_coded_side_data, AV_PKT_DATA_DOVI_CONF)
+            }
             if parameters.pointee.frame_size == 0 {
                 // Matroska doesn't carry frame sizes, and the muxer wants them.
                 switch parameters.pointee.codec_id {

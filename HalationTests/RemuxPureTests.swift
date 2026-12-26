@@ -325,6 +325,19 @@ enum BoxBuilder {
         #expect(text.hasSuffix("video.m3u8\n"))
     }
 
+    @Test func onlyProfile5GoesByDolbyVisionsOwnName() throws {
+        func variant(profile: UInt8, compatibilityID: UInt8) throws -> HLSPlaylists.Variant {
+            let record: [UInt8] = [1, 0, profile << 1, 0x35, compatibilityID << 4] + Array(repeating: 0, count: 19)
+            let hvcC: [UInt8] = [1, 0x22, 0x20, 0, 0, 0, 0xB0, 0, 0, 0, 0, 0, 0x96, 0xF0, 0, 0xFC]
+            let bytes = BoxBuilder.box("hvc1", BoxBuilder.box("hvcC", hvcC) + BoxBuilder.box("dvcC", record))
+            return try #require(HLSPlaylists.variant(video: video(.dolbyVision(profile: Int(profile), compatibilityID: Int(compatibilityID))), audio: nil,
+                                                     initSegment: bytes, fileBytes: 1000, duration: .seconds(10)))
+        }
+        let bluRay = try variant(profile: 7, compatibilityID: 6)
+        #expect(bluRay.codecs == "hvc1.2.4.H150.B0" && bluRay.supplementalCodecs == nil && bluRay.videoRange == "PQ")
+        #expect(try variant(profile: 5, compatibilityID: 0).codecs == "dvh1.05.06")
+    }
+
     @Test func masterNamesTheVideoRange() throws {
         #expect(try #require(variant(.hdr10)).videoRange == "PQ")
         #expect(try #require(variant(.hlg)).videoRange == "HLG")
